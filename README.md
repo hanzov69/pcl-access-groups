@@ -8,6 +8,8 @@ on extensions.
 Status: pre-release, built and tested against Prusa Connect `0.1.0-beta.3`. Not yet on the
 marketplace. See [Trying it](#trying-it).
 
+![What one person may do: the whole server, the file storage, extensions and each printer](docs/access.jpg)
+
 ## Why
 
 A server that signs people in through an identity provider keeps no list of them: its People page
