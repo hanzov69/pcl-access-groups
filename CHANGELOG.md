@@ -2,7 +2,7 @@
 
 What an operator sees change when they upgrade this module, newest release first.
 
-## 0.1.0 - unreleased
+## 0.1.0 - 2026-12-04
 
 ### Added
 
