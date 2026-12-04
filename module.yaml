@@ -1,0 +1,102 @@
+# The one manifest for both halves of access-groups: the Go process in
+# main.go and the browser bundle under ui/.
+#
+# The namespace is absent on purpose. The host derives it from the repository
+# address the operator installed. For this module that is
+# com.github.aux.hanzov69.pcl-access-groups.
+
+name: access-groups
+kind: sink
+version: 0.1.0
+license: OCL v1.1 + Micro v1 + NoSaaS v1 + SWAtt v1
+title: Access & Groups
+summary: Lists the people who can sign in, including those from an identity provider, puts them in groups, and lets an administrator set what each may do on each printer.
+codeowner: MrChristian
+contract_major: 1
+openapi: openapi.json
+platforms:
+  - linux_amd64
+  - linux_arm64
+  - darwin_amd64
+  - darwin_arm64
+  - windows_amd64
+
+require:
+  core: ">=0.1.0-beta.2"
+
+# The directory is a database of the module's own.
+needs:
+  database: true
+
+# Every setting this module reads.
+#
+#   resources:
+#     sink:
+#       access-groups:
+#         config:
+#           idp: authentik
+#           idp_url: https://authentik.example
+#           idp_token: <an API token that may list users>
+#           idp_only_group: Prusa
+options:
+  - key: idp
+    type: string
+    default: ""
+    summary: The identity provider to read people and groups from. authentik is the one supported. Empty reads none.
+  - key: idp_url
+    type: string
+    default: ""
+    summary: The address of the identity provider, such as https://authentik.example.
+  - key: idp_token
+    type: secret
+    default: ""
+    summary: An API token of the identity provider, of an account that may list users and groups.
+  - key: idp_subject
+    type: string
+    default: "username"
+    summary: What the provider names a person by to this server, its subject mode for the server's application. One of username, email, uuid and id.
+  - key: idp_only_group
+    type: string
+    default: ""
+    summary: Read only the members of this group of the provider, the group that may sign in to this server. Empty reads everybody.
+  - key: idp_sync_groups
+    type: bool
+    default: "true"
+    summary: Whether the provider's groups become groups here.
+  - key: idp_group_prefix
+    type: string
+    default: ""
+    summary: Take only the provider's groups whose name begins with this, and drop it from the name. Empty takes every group except idp_only_group.
+  - key: idp_sync_minutes
+    type: int
+    default: "15"
+    summary: How often the provider is read, in minutes. Zero reads it only when somebody asks.
+
+# The one place this module reaches outside the server: the identity provider
+# the operator named.
+egress:
+  - option: idp_url
+    why: Reads the people and the groups the identity provider holds, so they can be listed and given access before they have signed in.
+    sends: The API token in idp_token, and the request for the list of users.
+
+# Ask whether the person calling may operate this kind of module, which is
+# how an administrator is told from a person who is shown only themselves.
+checks:
+  - operate_resource
+
+# List the accounts the server itself holds, so they appear beside the people
+# of the identity provider.
+list_people: true
+
+# What the module tells other modules: one event each time a person's
+# default group changes.
+events:
+  membership: membership
+
+ui:
+  entry: ui/index.js
+  library: ">=0.0.1 <1.0.0"
+  contributes:
+    pages:
+      - path: access
+        title: Access

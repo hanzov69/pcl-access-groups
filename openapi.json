@@ -1,0 +1,900 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "access-groups",
+    "version": "0.1.0",
+    "description": "The routes access-groups serves. Every path is relative to the mount the host assigns, and the host serves this document rebased under it at <mount>/openapi.json."
+  },
+  "paths": {
+    "/status": {
+      "get": {
+        "operationId": "read-status",
+        "summary": "The identity provider and when it was read",
+        "description": "Which identity provider the module reads, when it last read it, and why the last read failed if it did. The host takes view_resource on the module's instance before this is called.",
+        "responses": {
+          "200": {
+            "description": "The status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Status"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/people": {
+      "get": {
+        "operationId": "list-people",
+        "summary": "The people",
+        "description": "Everybody the module knows: the accounts the server itself holds, the people the identity provider lists, those an administrator added, and anybody who opened the page. Each comes with their groups and their default group. The host takes view_resource on the module's instance before this is called.",
+        "responses": {
+          "200": {
+            "description": "The people.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/People"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      },
+      "post": {
+        "operationId": "add-person",
+        "summary": "Add a person",
+        "description": "Adds a person by the name they sign in under, for a server whose identity provider the module does not read. A person already known keeps what is known of them. The host takes operate_resource on the module's instance before this is called.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewPerson"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The person.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Person"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/people/{subject}": {
+      "get": {
+        "operationId": "read-person",
+        "summary": "One person",
+        "description": "One person with their groups. A subject the directory does not hold is refused with PERSON_NOT_FOUND. The host takes view_resource on the module's instance before this is called.",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "required": true,
+            "description": "The person's subject, such as user:ana.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The person.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Person"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "remove-person",
+        "summary": "Forget a person",
+        "description": "Forgets a person an administrator added or who was only seen, with their memberships. One the identity provider or the server lists is refused with HELD_ELSEWHERE, since they would only come back. Their grants on printers are not touched. The host takes operate_resource on the module's instance before this is called.",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "required": true,
+            "description": "The person's subject, such as user:ana.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Forgotten."
+          },
+          "default": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/people/{subject}/group": {
+      "put": {
+        "operationId": "set-person-group",
+        "summary": "Set a person's default group",
+        "description": "Makes a group the person's default, the one a report counts their work under, and takes them out of every other group an administrator put them in. A group of the identity provider can be chosen only by a person the provider lists in it; otherwise it is refused with HELD_ELSEWHERE. null clears the default. The host takes operate_resource on the module's instance before this is called.",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "required": true,
+            "description": "The person's subject, such as user:ana.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GroupChoice"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The person.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Person"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/groups": {
+      "get": {
+        "operationId": "list-groups",
+        "summary": "The groups",
+        "description": "Every group, by name, with how many people are in each. The host takes view_resource on the module's instance before this is called.",
+        "responses": {
+          "200": {
+            "description": "The groups.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Groups"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      },
+      "post": {
+        "operationId": "add-group",
+        "summary": "Make a group",
+        "description": "Makes a group. A name another group has, in any case, is refused with GROUP_NAME_TAKEN. The host takes operate_resource on the module's instance before this is called.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GroupName"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The group.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Group"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/groups/{id}": {
+      "patch": {
+        "operationId": "rename-group",
+        "summary": "Rename a group",
+        "description": "Renames a group an administrator made. A group of the identity provider is renamed there, and is refused with HELD_ELSEWHERE. The host takes operate_resource on the module's instance before this is called.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The group's id.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GroupName"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The group.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Renamed"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "delete-group",
+        "summary": "Delete a group",
+        "description": "Deletes a group an administrator made and takes everybody out of it. A group of the identity provider is refused with HELD_ELSEWHERE. The host takes operate_resource on the module's instance before this is called.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The group's id.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted."
+          },
+          "default": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/groups/{id}/access": {
+      "get": {
+        "operationId": "read-group-access",
+        "summary": "What a group's members may do",
+        "description": "The roles a group gives its members, by object. The host takes view_resource on the module's instance before this is called.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The group's id.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The group's access.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupAccess"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      },
+      "put": {
+        "operationId": "set-group-access",
+        "summary": "Give a group a role",
+        "description": "Gives a group a role on the organization, on the file storage or on one printer, or takes it away with an empty role. It writes no grant on the host. The plan then lists the grants the group's members need, which an administrator's browser writes. The host takes operate_resource on the module's instance before this is called.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The group's id.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Access"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The group's access.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupAccess"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/access/plan": {
+      "get": {
+        "operationId": "read-access-plan",
+        "summary": "The grants the groups' members need",
+        "description": "The grants to write and to withdraw on the host so that every person holds what their groups give them and nothing a group gave them before. A person in several groups holds the highest role any gives on an object. The module's process cannot write a grant, so the page carries the plan out as the administrator signed in. The host takes view_resource on the module's instance before this is called.",
+        "responses": {
+          "200": {
+            "description": "The plan.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Plan"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/access/applied": {
+      "post": {
+        "operationId": "record-applied-grant",
+        "summary": "Record a grant written or withdrawn",
+        "description": "Records that one grant of the plan was written on the host, or withdrawn. The record is what tells a role held through a group from one given to a person alone. The host takes operate_resource on the module's instance before this is called.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppliedGrant"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Recorded."
+          },
+          "default": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    },
+    "/sync": {
+      "post": {
+        "operationId": "sync-provider",
+        "summary": "Read the identity provider now",
+        "description": "Reads the people and the groups of the identity provider into the directory. With none configured it is refused with PROVIDER_NOT_CONFIGURED, and a provider that does not answer with PROVIDER_FAILED. The host takes operate_resource on the module's instance before this is called.",
+        "responses": {
+          "200": {
+            "description": "What was read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Synced"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Refusal": {
+        "type": "object",
+        "description": "One refusal, as RFC 9457 names it. The client SDK reads this shape: code reaches ApiError.code and detail reaches ApiError.message.",
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "about:blank, because this module publishes no page per code."
+          },
+          "status": {
+            "type": "integer",
+            "description": "The HTTP status, repeated in the body."
+          },
+          "code": {
+            "type": "string",
+            "description": "The module's own code. It is outside the core's registry, so it starts with the module's short name.",
+            "enum": [
+              "materials/ACCESS_UNKNOWN",
+              "materials/BUSY",
+              "materials/IMPORT_RUNNING",
+              "materials/INVALID_QUERY",
+              "materials/LOCATIONS_FULL",
+              "materials/LOCATION_INVALID",
+              "materials/LOCATION_TAKEN",
+              "materials/MATERIAL_INVALID",
+              "materials/MATERIAL_IN_USE",
+              "materials/MERGE_REFUSED",
+              "materials/NOT_FOUND",
+              "materials/NOT_OPERATOR",
+              "materials/NOT_REPORTED",
+              "materials/NO_PRINCIPAL",
+              "materials/SHELF_FULL",
+              "materials/SPOOL_ARCHIVED",
+              "materials/SPOOL_ASSIGNED",
+              "materials/SPOOL_INVALID",
+              "materials/SPOOL_ON_ANOTHER_TOOL",
+              "materials/STORE_FAILED",
+              "materials/TOOL_REFUSED"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "description": "What went wrong, in one English phrase that never varies."
+          },
+          "detail": {
+            "type": "string",
+            "description": "What went wrong this time."
+          },
+          "params": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "What the code fills in."
+          },
+          "retryable": {
+            "type": "boolean",
+            "description": "Whether sending the same request again could work."
+          }
+        },
+        "required": [
+          "type",
+          "status",
+          "code",
+          "title",
+          "detail",
+          "params",
+          "retryable"
+        ]
+      },
+      "Status": {
+        "type": "object",
+        "properties": {
+          "principal": {
+            "type": "string",
+            "description": "Who the host says is calling."
+          },
+          "sees_all": {
+            "type": "boolean",
+            "description": "Whether the caller is shown everybody. false means they are shown only themselves."
+          },
+          "provider": {
+            "type": "string",
+            "description": "The identity provider the module reads. Empty for none."
+          },
+          "synced_at": {
+            "type": "string",
+            "description": "When the provider was last read, as RFC 3339. Empty when it never was."
+          },
+          "sync_error": {
+            "type": "string",
+            "description": "Why the last read failed. Empty when it did not."
+          }
+        },
+        "required": [
+          "principal",
+          "sees_all",
+          "provider",
+          "synced_at",
+          "sync_error"
+        ]
+      },
+      "Group": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "The group's id."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name."
+          },
+          "source": {
+            "type": "string",
+            "description": "Who holds it: an administrator here, or the identity provider.",
+            "enum": [
+              "manual",
+              "idp"
+            ]
+          },
+          "members": {
+            "type": "integer",
+            "description": "How many people are in it. Zero where the group is listed on a person."
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "source",
+          "members"
+        ]
+      },
+      "Groups": {
+        "type": "object",
+        "properties": {
+          "groups": {
+            "type": "array",
+            "description": "The groups, by name.",
+            "items": {
+              "$ref": "#/components/schemas/Group"
+            }
+          }
+        },
+        "required": [
+          "groups"
+        ]
+      },
+      "GroupName": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "The group's name."
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "Renamed": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "The group's id."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name now."
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ]
+      },
+      "Person": {
+        "type": "object",
+        "properties": {
+          "subject": {
+            "type": "string",
+            "description": "The subject the server knows the person under, user:<id>."
+          },
+          "name": {
+            "type": "string",
+            "description": "Their display name. Empty when only the subject is known."
+          },
+          "email": {
+            "type": "string",
+            "description": "Their address, when the identity provider gave one."
+          },
+          "source": {
+            "type": "string",
+            "description": "Where the module learned of them.",
+            "enum": [
+              "directory",
+              "idp",
+              "manual",
+              "seen"
+            ]
+          },
+          "group": {
+            "$ref": "#/components/schemas/Group",
+            "description": "Their default group: the one marked so, or their only one. Absent when they have none."
+          },
+          "groups": {
+            "type": "array",
+            "description": "Every group they are in.",
+            "items": {
+              "$ref": "#/components/schemas/Group"
+            }
+          }
+        },
+        "required": [
+          "subject",
+          "name",
+          "source",
+          "groups"
+        ]
+      },
+      "People": {
+        "type": "object",
+        "properties": {
+          "people": {
+            "type": "array",
+            "description": "The people, by name.",
+            "items": {
+              "$ref": "#/components/schemas/Person"
+            }
+          }
+        },
+        "required": [
+          "people"
+        ]
+      },
+      "NewPerson": {
+        "type": "object",
+        "properties": {
+          "subject": {
+            "type": "string",
+            "description": "The name the person signs in under, with or without user: in front."
+          },
+          "name": {
+            "type": "string",
+            "description": "Their display name."
+          },
+          "email": {
+            "type": "string",
+            "description": "Their address."
+          }
+        },
+        "required": [
+          "subject"
+        ]
+      },
+      "GroupChoice": {
+        "type": "object",
+        "properties": {
+          "group_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The group to make the person's default. null leaves them with none."
+          }
+        },
+        "required": []
+      },
+      "Access": {
+        "type": "object",
+        "properties": {
+          "object_type": {
+            "type": "string",
+            "description": "What the role is on: the organization, a printer, or a resource kind such as the file storage.",
+            "enum": [
+              "org",
+              "device",
+              "resource_kind"
+            ]
+          },
+          "object_id": {
+            "type": "string",
+            "description": "Which one: local for the organization, a printer's id, or storage."
+          },
+          "role": {
+            "type": "string",
+            "description": "The role. Empty takes the role on that object away.",
+            "enum": [
+              "",
+              "viewer",
+              "operator",
+              "manager"
+            ]
+          }
+        },
+        "required": [
+          "object_type",
+          "object_id",
+          "role"
+        ]
+      },
+      "GroupAccess": {
+        "type": "object",
+        "properties": {
+          "access": {
+            "type": "array",
+            "description": "What the group's members may do, by object.",
+            "items": {
+              "$ref": "#/components/schemas/Access"
+            }
+          }
+        },
+        "required": [
+          "access"
+        ]
+      },
+      "Grant": {
+        "type": "object",
+        "properties": {
+          "subject": {
+            "type": "string",
+            "description": "The person, by subject."
+          },
+          "object_type": {
+            "type": "string",
+            "description": "What the role is on.",
+            "enum": [
+              "org",
+              "device",
+              "resource_kind"
+            ]
+          },
+          "object_id": {
+            "type": "string",
+            "description": "Which one."
+          },
+          "role": {
+            "type": "string",
+            "description": "The role.",
+            "enum": [
+              "viewer",
+              "operator",
+              "manager"
+            ]
+          }
+        },
+        "required": [
+          "subject",
+          "object_type",
+          "object_id",
+          "role"
+        ]
+      },
+      "Plan": {
+        "type": "object",
+        "properties": {
+          "add": {
+            "type": "array",
+            "description": "The grants to write on the host.",
+            "items": {
+              "$ref": "#/components/schemas/Grant"
+            }
+          },
+          "remove": {
+            "type": "array",
+            "description": "The grants to withdraw on the host.",
+            "items": {
+              "$ref": "#/components/schemas/Grant"
+            }
+          }
+        },
+        "required": [
+          "add",
+          "remove"
+        ]
+      },
+      "AppliedGrant": {
+        "type": "object",
+        "properties": {
+          "subject": {
+            "type": "string",
+            "description": "The person, by subject."
+          },
+          "object_type": {
+            "type": "string",
+            "description": "What the role is on.",
+            "enum": [
+              "org",
+              "device",
+              "resource_kind"
+            ]
+          },
+          "object_id": {
+            "type": "string",
+            "description": "Which one."
+          },
+          "role": {
+            "type": "string",
+            "description": "The role.",
+            "enum": [
+              "viewer",
+              "operator",
+              "manager"
+            ]
+          },
+          "withdrawn": {
+            "type": "boolean",
+            "description": "true records a withdrawal, false or absent a grant written."
+          }
+        },
+        "required": [
+          "subject",
+          "object_type",
+          "object_id",
+          "role"
+        ]
+      },
+      "Synced": {
+        "type": "object",
+        "properties": {
+          "people": {
+            "type": "integer",
+            "description": "How many people the provider holds."
+          },
+          "groups": {
+            "type": "integer",
+            "description": "How many of its groups were taken."
+          }
+        },
+        "required": [
+          "people",
+          "groups"
+        ]
+      }
+    },
+    "responses": {
+      "Refused": {
+        "description": "The module refused the call. The code says which rule it met.",
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Refusal"
+            }
+          }
+        }
+      }
+    }
+  }
+}
