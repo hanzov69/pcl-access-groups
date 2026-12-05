@@ -31,8 +31,9 @@ Until it is approved, nobody is an administrator on the page.
   name. It is left out and listed under `sync_warnings` in `GET /status` and on the page.
 - A sync that would remove more than half of the provider's groups or people is refused. An
   administrator can run it with "Sync anyway", which is `POST /sync` with `{"force": true}`.
-- `idp_url` must be `https://`. A setup that reads the provider over `http://` must now set the
-  new setting `idp_allow_http: true`. The token is never sent on to a redirect.
+- The provider is read only over `https://`. A setup with an `http://` address in `idp_url` still
+  starts after the upgrade, but the provider is not read, and the page says so, until the new
+  setting `idp_allow_http: true` is set. The token is never sent on to a redirect.
 - `sync_error` in `GET /status` names the provider's host and a reason, and no longer the whole
   address.
 

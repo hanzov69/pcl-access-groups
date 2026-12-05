@@ -46,7 +46,7 @@ options:
   - key: idp_url
     type: string
     default: ""
-    summary: The address of the identity provider, such as https://authentik.example. It must be https unless idp_allow_http is set.
+    summary: The address of the identity provider, such as https://authentik.example. It is read over https only, unless idp_allow_http is set.
   - key: idp_allow_http
     type: bool
     default: "false"

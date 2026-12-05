@@ -131,7 +131,7 @@ var (
 	errSubject    = errors.New("idp_subject must be username, email, uuid or id")
 	errIncomplete = errors.New("idp is set, and idp_url or idp_token is empty")
 	errMinutes    = errors.New("idp_sync_minutes must be zero or more")
-	errAddress    = errors.New("idp_url must be an https address, or an http one with idp_allow_http set")
+	errAddress    = errors.New("idp_url must be an https or http address")
 	errNoDatabase = errors.New("the operator granted this module no database. Approve its needs.database request")
 )
 
@@ -166,11 +166,11 @@ func provider(sent Settings) (routes.Provider, string, time.Duration, error) {
 		return nil, "", 0, errMinutes
 	}
 
-	// The token is sent to this address, so it is https unless the operator
-	// said otherwise.
+	// An http address without idp_allow_http is not refused here: a setup
+	// from before that setting would then not start after an upgrade. It
+	// starts, the provider is not read, and the page says why.
 	address, err := url.Parse(strings.TrimSpace(sent.IDPURL))
-	if err != nil || address.Host == "" ||
-		(address.Scheme != "https" && (address.Scheme != "http" || !sent.IDPAllowHTTP)) {
+	if err != nil || address.Host == "" || (address.Scheme != "https" && address.Scheme != "http") {
 		return nil, "", 0, errAddress
 	}
 

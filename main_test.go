@@ -87,10 +87,11 @@ func TestSettingsAreChecked(t *testing.T) {
 		t.Fatalf("the settings read as %q every %s, %v", kind, every, err)
 	}
 
-	// An http address sends the token in the clear, and is taken only on
-	// the operator's word.
-	if _, _, _, err = provider(Settings{IDP: "authentik", IDPURL: "http://authentik.lan", IDPToken: "t"}); !errors.Is(err, errAddress) {
-		t.Errorf("an http address answered %v", err)
+	// Only an http or https address is taken. A plain http one starts, so an
+	// upgrade does not fail, and the read refuses it until the operator
+	// allows it.
+	if _, _, _, err = provider(Settings{IDP: "authentik", IDPURL: "ftp://authentik.lan", IDPToken: "t"}); !errors.Is(err, errAddress) {
+		t.Errorf("an ftp address answered %v", err)
 	}
 
 	if _, _, _, err = provider(Settings{
