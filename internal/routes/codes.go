@@ -52,6 +52,22 @@ var (
 		fault.ShowDetail,
 		"field",
 	))
+	// AdministratorRequired is a caller who is no administrator of the
+	// server asking for what only one may read or change.
+	AdministratorRequired = fault.Register(faultDomain, "ADMINISTRATOR_REQUIRED", http.StatusForbidden, fault.Document(
+		"Only an administrator of the server may do that",
+		"Sign in as an admin of the server, or as a person given Manager on Extensions.",
+		fault.RetryNever,
+		fault.ShowDetail,
+	))
+	// NotForExtensions is another extension asking for anything but the
+	// people and their default groups.
+	NotForExtensions = fault.Register(faultDomain, "NOT_FOR_EXTENSIONS", http.StatusForbidden, fault.Document(
+		"Another extension may not call that route",
+		"Call GET /people or GET /people/{subject}. Every other route is for a person signed in.",
+		fault.RetryNever,
+		fault.ShowDetail,
+	))
 	// PersonNotFound is a subject the directory does not hold.
 	PersonNotFound = fault.Register(faultDomain, "PERSON_NOT_FOUND", http.StatusNotFound, fault.Document(
 		"The directory holds no person with that subject",
@@ -97,6 +113,14 @@ var (
 		"The identity provider did not answer",
 		"Check idp_url and idp_token in the module's settings and that the provider is reachable from the server.",
 		fault.RetryAllowed,
+		fault.ShowDetail,
+	))
+	// SyncRefused is a read of the identity provider that would remove more
+	// than half of what it gave before, and was not applied.
+	SyncRefused = fault.Register(faultDomain, "SYNC_REFUSED", http.StatusConflict, fault.Document(
+		"The identity provider lists far less than before, so nothing was changed",
+		"Check the provider and idp_only_group. To apply it anyway, send force with the sync.",
+		fault.RetryNever,
 		fault.ShowDetail,
 	))
 	// Internal is a failure of the module's own, such as its database.

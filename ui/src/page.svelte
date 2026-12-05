@@ -3,9 +3,10 @@
   in, and what each may do on the printers. On a server that signs people in
   through an identity provider this is the only place they are listed.
 
-  The host decides who may read the page and who may change it. What a person
-  may do on a printer is written through the host's own grants API as the
-  person signed in, so only an administrator's change is taken.
+  Only an administrator of the server is shown everybody and may change
+  anything. What a person may do on a printer is written through the host's
+  own grants API as the person signed in. What the groups give is never
+  written unseen: every grant goes through the review dialog first.
 -->
 <script lang="ts">
   import { describeFault, formatDateTime } from '@prusa/connect-ui/i18n';
@@ -16,6 +17,7 @@
     CardContent,
     FaultAlert,
     Input,
+    ListingSearch,
     PageHeader,
     Select,
     SelectContent,
@@ -37,12 +39,18 @@
     type Access,
     directoryOn,
     type Group,
+    ORG_ROLES,
+    type Outcome,
     type Person,
+    type Plan,
+    type Planned,
     type Role,
     ROLES,
     type Status,
+    type Warning,
   } from './api';
   import { heldHost } from './host';
+  import ReviewDialog from './review-dialog.svelte';
 
   const host = heldHost();
   const t = host.t;
@@ -51,12 +59,17 @@
   const VIEWS = ['people', 'groups'] as const;
   /** The select value that stands for nothing. A select takes no empty value. */
   const NONE = '-';
+  /** The longest text the list is searched for, as the route takes it. */
+  const SEARCH_MAX = 200;
 
   type View = (typeof VIEWS)[number];
 
   let view = $state<View>('people');
   let status = $state.raw<Status | undefined>(undefined);
   let people = $state.raw<readonly Person[] | undefined>(undefined);
+  /** How many people there are in all, or how many the search matches. */
+  let total = $state(0);
+  let search = $state('');
   let groups = $state.raw<readonly Group[]>([]);
   let fault = $state.raw<unknown>(undefined);
   let busy = $state(false);
@@ -68,14 +81,22 @@
   /** The group whose access is open, and what it gives. */
   let openGroup = $state<number | undefined>(undefined);
   let groupAccess = $state.raw<Access | undefined>(undefined);
-  /** How many grants wait to be written or withdrawn for the groups' members. */
-  let pending = $state(0);
+
+  /** The grants waiting to be written or withdrawn for the groups' members. */
+  let plan = $state.raw<Plan | undefined>(undefined);
+  /** The grants the review dialog shows, and the only ones it applies. */
+  let review = $state.raw<Plan | undefined>(undefined);
+  /** How many of them have been tried, while they are applied. */
+  let done = $state<number | undefined>(undefined);
+  /** How applying them went. */
+  let outcome = $state.raw<Outcome | undefined>(undefined);
 
   let adding = $state({ subject: '', name: '' });
   let naming = $state('');
 
   /** Whether the person is shown everybody and may change things. */
   const admin = $derived(status?.sees_all ?? false);
+  const pending = $derived(plan?.total ?? 0);
 
   const printers = $derived(
     [...host.fleet.devices].sort((a, b) => a.name.localeCompare(b.name)),
@@ -93,43 +114,91 @@
     }
   };
 
+  /** Reads everything once. The plan is an administrator's alone to read. */
   const readAll = async (): Promise<void> => {
-    [status, people, groups, pending] = await Promise.all([
-      directory.status(),
-      directory.people(),
+    status = await directory.status();
+    const [listed, held, waiting] = await Promise.all([
+      directory.people(search, 0),
       directory.groups(),
-      directory.pending(),
+      status.sees_all ? directory.plan() : undefined,
     ]);
+    people = listed.people;
+    total = listed.total;
+    groups = held;
+    plan = waiting;
   };
 
   $effect(() => {
     void run(readAll);
   });
 
+  /** Shows the grants that wait. Nothing is applied before the confirm. */
+  const openReview = (): void => {
+    if (plan === undefined || plan.total === 0) return;
+    outcome = undefined;
+    done = undefined;
+    review = plan;
+  };
+
+  const closeReview = (): void => {
+    review = undefined;
+    outcome = undefined;
+  };
+
   /**
-   * One write, then what it changed for the groups' members is written on
-   * the server, then everything is read again. The person who made the change
-   * is here to carry it out, so it is not left waiting.
+   * One write, then everything is read again, the plan once. When the write
+   * left grants waiting, the review opens: the person who made the change is
+   * here to carry it out, and carries out nothing without confirming it.
    */
   const write = (work: () => Promise<unknown>): Promise<void> =>
     run(async () => {
       try {
         await work();
-        await directory.applyPlan();
       } finally {
         await readAll();
         if (open !== undefined) access = await directory.access(open);
+        if (openGroup !== undefined) {
+          groupAccess = await directory.groupAccess(openGroup);
+        }
+      }
+      // Reached only when the write was taken.
+      openReview();
+    });
+
+  /** Applies the grants the review shows, and exactly those. */
+  const applyReview = (): Promise<void> =>
+    run(async () => {
+      const shown = review;
+      if (shown === undefined) return;
+      done = 0;
+      try {
+        outcome = await directory.apply(shown, (tried) => {
+          done = tried;
+        });
+      } finally {
+        done = undefined;
+        await readAll();
       }
     });
 
-  /** Carries out what is waiting, for changes nobody was here to apply. */
-  const applyPending = (): Promise<void> =>
+  const searchPeople = (text: string): Promise<void> =>
     run(async () => {
-      try {
-        await directory.applyPlan();
-      } finally {
-        await readAll();
-      }
+      search = text;
+      const listed = await directory.people(search, 0);
+      people = listed.people;
+      total = listed.total;
+    });
+
+  const showMore = (): Promise<void> =>
+    run(async () => {
+      const held = people ?? [];
+      const listed = await directory.people(search, held.length);
+      const known = new Set(held.map((person) => person.subject));
+      people = [
+        ...held,
+        ...listed.people.filter((person) => !known.has(person.subject)),
+      ];
+      total = listed.total;
     });
 
   const showGroupAccess = (id: number): Promise<void> =>
@@ -142,21 +211,6 @@
       }
       groupAccess = await directory.groupAccess(id);
       openGroup = id;
-    });
-
-  /** One change of a group's role, applied to its members, then read again. */
-  const groupGrant = (
-    id: number,
-    work: () => Promise<unknown>,
-  ): Promise<void> =>
-    run(async () => {
-      try {
-        await work();
-        await directory.applyPlan();
-      } finally {
-        groupAccess = await directory.groupAccess(id);
-        pending = await directory.pending();
-      }
     });
 
   const showAccess = (subject: string): Promise<void> =>
@@ -198,18 +252,59 @@
   const shown = (person: Person): string =>
     person.name === '' ? person.subject.replace(/^user:/, '') : person.name;
 
+  /** The object of a grant, in words. */
+  const where = (planned: Planned): string => {
+    if (planned.object_type === 'org') {
+      return t('access-groups.where.org');
+    }
+    if (planned.object_type === 'resource_kind') {
+      return t(
+        planned.object_id === 'storage'
+          ? 'access-groups.where.storage'
+          : 'access-groups.where.extensions',
+      );
+    }
+    const printer = host.fleet.device(planned.object_id);
+
+    return printer === undefined
+      ? t('access-groups.where.gone', { id: planned.object_id })
+      : t('access-groups.where.printer', { name: printer.name });
+  };
+
+  /**
+   * The printers a group has a role on that the server no longer lists.
+   * They are shown so the role can be taken away. None is named before the
+   * fleet has been read.
+   */
+  const gone = (gives: Access): readonly [string, Role][] =>
+    host.fleet.loaded
+      ? Object.entries(gives.printers).filter(
+          ([id]) => host.fleet.device(id) === undefined,
+        )
+      : [];
+
+  const warningText = (warning: Warning): string =>
+    t(`access-groups.sync.warning.${warning.code}`, {
+      name: warning.name ?? '',
+      n: warning.count ?? 0,
+    });
+
   const groupItems = $derived([
     { value: NONE, label: t('access-groups.people.noGroup') },
     ...groups.map((group) => ({ value: String(group.id), label: group.name })),
   ]);
 
-  const roleItems = [
+  const itemsOf = (roles: readonly Role[]) => [
     { value: NONE, label: t('access-groups.role.none') },
-    ...ROLES.map((role) => ({
+    ...roles.map((role) => ({
       value: role,
       label: t(`access-groups.role.${role}`),
     })),
   ];
+
+  const roleItems = itemsOf(ROLES);
+  /** The whole server has no manager. */
+  const orgRoleItems = itemsOf(ORG_ROLES);
 
   const roleOf = (value: string): Role | undefined =>
     ROLES.find((role) => role === value);
@@ -222,18 +317,19 @@
   held: Role | undefined,
   label: string,
   pick: (next: Role | undefined) => void,
+  items: typeof roleItems = roleItems,
 )}
   <Select
     value={held ?? NONE}
     onValueChange={(next: string) => pick(roleOf(next))}
-    items={roleItems}
+    {items}
     disabled={busy}
   >
     <SelectTrigger size="sm" aria-label={label} class="w-fit">
       <SelectValue />
     </SelectTrigger>
     <SelectContent aria-label={label}>
-      {#each roleItems as item (item.value)}
+      {#each items as item (item.value)}
         <SelectItem value={item.value}>{item.label}</SelectItem>
       {/each}
     </SelectContent>
@@ -248,7 +344,7 @@
           variant="secondary"
           size="sm"
           disabled={busy}
-          onclick={() => void write(() => directory.sync())}
+          onclick={() => void write(() => directory.sync(false))}
           >{t('access-groups.sync.now')}</Button
         >
       {/if}
@@ -268,11 +364,29 @@
     {/each}
   </ToggleGroup>
 
-  {#if status}
+  {#if status && admin}
     {#if status.sync_error !== ''}
-      <Banner tone="warning"
-        >{t('access-groups.sync.failed', { why: status.sync_error })}</Banner
-      >
+      <Banner tone="warning">
+        {t('access-groups.sync.failed', { why: status.sync_error })}
+        {#if status.sync_refused}
+          <Button
+            variant="link"
+            disabled={busy}
+            onclick={() => void write(() => directory.sync(true))}
+            >{t('access-groups.sync.anyway')}</Button
+          >
+        {/if}
+      </Banner>
+    {/if}
+    {#if status.sync_warnings.length > 0}
+      <Banner tone="warning">
+        {t('access-groups.sync.warnings')}
+        <ul class="list-disc ps-5">
+          {#each status.sync_warnings as warning, index (index)}
+            <li>{warningText(warning)}</li>
+          {/each}
+        </ul>
+      </Banner>
     {/if}
     <p class="text-sm text-muted-foreground">
       {#if status.provider === ''}
@@ -292,11 +406,11 @@
     <p class="text-sm text-muted-foreground">{t('access-groups.own.note')}</p>
   {/if}
 
-  {#if pending > 0}
+  {#if admin && pending > 0}
     <Banner tone="warning">
       {t('access-groups.pending.note', { n: pending })}
-      <Button variant="link" disabled={busy} onclick={() => void applyPending()}
-        >{t('access-groups.pending.apply')}</Button
+      <Button variant="link" disabled={busy} onclick={openReview}
+        >{t('access-groups.pending.review')}</Button
       >
     </Banner>
   {/if}
@@ -340,11 +454,27 @@
           </form>
         {/if}
 
+        {#if admin}
+          <ListingSearch
+            class="w-72"
+            value={search}
+            onValue={(text: string) => void searchPeople(text)}
+            label={t('access-groups.people.search')}
+            placeholder={t('access-groups.people.search')}
+            maxlength={SEARCH_MAX}
+            commit="change"
+          />
+        {/if}
+
         {#if people === undefined}
           <Skeleton class="h-32" />
         {:else if people.length === 0}
           <p class="text-sm text-muted-foreground">
-            {t('access-groups.people.empty')}
+            {t(
+              search === ''
+                ? 'access-groups.people.empty'
+                : 'access-groups.people.noMatch',
+            )}
           </p>
         {:else}
           <Table>
@@ -480,6 +610,7 @@
                                         next,
                                       ),
                                     ),
+                                  orgRoleItems,
                                 )}
                               </TableCell>
                             </TableRow>
@@ -561,6 +692,23 @@
               {/each}
             </TableBody>
           </Table>
+          {#if admin && people.length < total}
+            <div class="flex items-center gap-3">
+              <span class="text-sm text-muted-foreground"
+                >{t('access-groups.people.showing', {
+                  n: people.length,
+                  total,
+                })}</span
+              >
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={busy}
+                onclick={() => void showMore()}
+                >{t('access-groups.people.more')}</Button
+              >
+            </div>
+          {/if}
         {/if}
       </CardContent>
     </Card>
@@ -596,25 +744,27 @@
             <TableHeader>
               <TableRow>
                 <TableHead>{t('access-groups.col.name')}</TableHead>
-                <TableHead>{t('access-groups.col.source')}</TableHead>
-                <TableHead class="text-end"
-                  >{t('access-groups.col.members')}</TableHead
-                >
-                <TableHead></TableHead>
+                {#if admin}
+                  <TableHead>{t('access-groups.col.source')}</TableHead>
+                  <TableHead class="text-end"
+                    >{t('access-groups.col.members')}</TableHead
+                  >
+                  <TableHead></TableHead>
+                {/if}
               </TableRow>
             </TableHeader>
             <TableBody>
               {#each groups as group (group.id)}
                 <TableRow>
                   <TableCell>{group.name}</TableCell>
-                  <TableCell
-                    >{t(
-                      `access-groups.source.group.${group.source}`,
-                    )}</TableCell
-                  >
-                  <TableCell class="text-end">{group.members}</TableCell>
-                  <TableCell class="text-end whitespace-nowrap">
-                    {#if admin}
+                  {#if admin}
+                    <TableCell
+                      >{t(
+                        `access-groups.source.group.${group.source ?? 'manual'}`,
+                      )}</TableCell
+                    >
+                    <TableCell class="text-end">{group.members ?? 0}</TableCell>
+                    <TableCell class="text-end whitespace-nowrap">
                       <Button
                         variant="ghost"
                         size="sm"
@@ -639,8 +789,8 @@
                           >{t('access-groups.groups.delete')}</Button
                         >
                       {/if}
-                    {/if}
-                  </TableCell>
+                    </TableCell>
+                  {/if}
                 </TableRow>
                 {#if openGroup === group.id && groupAccess}
                   {@const gives = groupAccess}
@@ -683,13 +833,14 @@
                                     where: t('access-groups.access.everywhere'),
                                   }),
                                   (next) =>
-                                    void groupGrant(group.id, () =>
+                                    void write(() =>
                                       directory.setGroupRole(
                                         group.id,
                                         'org',
                                         next,
                                       ),
                                     ),
+                                  orgRoleItems,
                                 )}
                               </TableCell>
                             </TableRow>
@@ -705,7 +856,7 @@
                                     where: t('access-groups.access.storage'),
                                   }),
                                   (next) =>
-                                    void groupGrant(group.id, () =>
+                                    void write(() =>
                                       directory.setGroupRole(
                                         group.id,
                                         'storage',
@@ -729,7 +880,7 @@
                                     where: t('access-groups.access.extensions'),
                                   }),
                                   (next) =>
-                                    void groupGrant(group.id, () =>
+                                    void write(() =>
                                       directory.setGroupRole(
                                         group.id,
                                         'extensions',
@@ -750,7 +901,7 @@
                                       where: printer.name,
                                     }),
                                     (next) =>
-                                      void groupGrant(group.id, () =>
+                                      void write(() =>
                                         directory.setGroupRole(
                                           group.id,
                                           { printer: printer.id },
@@ -758,6 +909,38 @@
                                         ),
                                       ),
                                   )}
+                                </TableCell>
+                              </TableRow>
+                            {/each}
+                            {#each gone(gives) as [id, role] (id)}
+                              <TableRow>
+                                <TableCell class="whitespace-normal"
+                                  >{t('access-groups.where.gone', {
+                                    id,
+                                  })}</TableCell
+                                >
+                                <TableCell>
+                                  {t(`access-groups.role.${role}`)}
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    aria-label={t(
+                                      'access-groups.groups.dropOf',
+                                      {
+                                        id,
+                                      },
+                                    )}
+                                    disabled={busy}
+                                    onclick={() =>
+                                      void write(() =>
+                                        directory.setGroupRole(
+                                          group.id,
+                                          { printer: id },
+                                          undefined,
+                                        ),
+                                      )}
+                                    >{t('access-groups.people.remove')}</Button
+                                  >
                                 </TableCell>
                               </TableRow>
                             {/each}
@@ -775,3 +958,14 @@
     </Card>
   {/if}
 </div>
+
+<ReviewDialog
+  plan={review}
+  {done}
+  {outcome}
+  waiting={pending}
+  {where}
+  onconfirm={() => void applyReview()}
+  onnext={openReview}
+  onclose={closeReview}
+/>

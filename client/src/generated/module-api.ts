@@ -14,10 +14,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Record a grant written or withdrawn
-         * @description Records that one grant of the plan was written on the host, or withdrawn. The record is what tells a role held through a group from one given to a person alone. The host takes operate_resource on the module's instance before this is called.
+         * Record grants written or withdrawn
+         * @description Records that grants of the plan were written on the host, or withdrawn, up to 100 at a time. A grant is recorded only when the plan holds it at that moment: one to write for a grant written, one to withdraw for a grant withdrawn. Any other is answered back under refused and is not recorded. The record is what tells a role held through a group from one given to a person alone. Only an administrator of the server may call it: anybody else is refused with ADMINISTRATOR_REQUIRED, and another extension with NOT_FOR_EXTENSIONS.
          */
-        post: operations["record-applied-grant"];
+        post: operations["record-applied-grants"];
         delete?: never;
         options?: never;
         head?: never;
@@ -33,7 +33,7 @@ export interface paths {
         };
         /**
          * The grants the groups' members need
-         * @description The grants to write and to withdraw on the host so that every person holds what their groups give them and nothing a group gave them before. A person in several groups holds the highest role any gives on an object. The module's process cannot write a grant, so the page carries the plan out as the administrator signed in. The host takes view_resource on the module's instance before this is called.
+         * @description The grants to withdraw and to write on the host so that every person holds what their groups give them and nothing a group gave them before. A person in several groups holds the highest role any gives on an object. At most 500 are answered, the withdrawals first, with how many there are in all. Reading it changes nothing. The module's process cannot write a grant, so the page shows the plan to the administrator signed in and carries out what they confirm. Only an administrator of the server may read it.
          */
         get: operations["read-access-plan"];
         put?: never;
@@ -53,13 +53,13 @@ export interface paths {
         };
         /**
          * The groups
-         * @description Every group, by name, with how many people are in each. The host takes view_resource on the module's instance before this is called.
+         * @description The groups, by name. An administrator is told every group, with who holds it and how many people are in it. A person who is no administrator is told the groups they are in, by id and name. Another extension is refused with NOT_FOR_EXTENSIONS.
          */
         get: operations["list-groups"];
         put?: never;
         /**
          * Make a group
-         * @description Makes a group. A name another group has, in any case, is refused with GROUP_NAME_TAKEN. The host takes operate_resource on the module's instance before this is called.
+         * @description Makes a group. A name another group has, in any case, is refused with GROUP_NAME_TAKEN. Only an administrator of the server may call it: anybody else is refused with ADMINISTRATOR_REQUIRED, and another extension with NOT_FOR_EXTENSIONS.
          */
         post: operations["add-group"];
         delete?: never;
@@ -80,14 +80,14 @@ export interface paths {
         post?: never;
         /**
          * Delete a group
-         * @description Deletes a group an administrator made and takes everybody out of it. A group of the identity provider is refused with HELD_ELSEWHERE. The host takes operate_resource on the module's instance before this is called.
+         * @description Deletes a group an administrator made and takes everybody out of it. A group of the identity provider is refused with HELD_ELSEWHERE. Only an administrator of the server may call it: anybody else is refused with ADMINISTRATOR_REQUIRED, and another extension with NOT_FOR_EXTENSIONS.
          */
         delete: operations["delete-group"];
         options?: never;
         head?: never;
         /**
          * Rename a group
-         * @description Renames a group an administrator made. A group of the identity provider is renamed there, and is refused with HELD_ELSEWHERE. The host takes operate_resource on the module's instance before this is called.
+         * @description Renames a group an administrator made. A group of the identity provider is renamed there, and is refused with HELD_ELSEWHERE. Only an administrator of the server may call it: anybody else is refused with ADMINISTRATOR_REQUIRED, and another extension with NOT_FOR_EXTENSIONS.
          */
         patch: operations["rename-group"];
         trace?: never;
@@ -101,12 +101,12 @@ export interface paths {
         };
         /**
          * What a group's members may do
-         * @description The roles a group gives its members, by object. The host takes view_resource on the module's instance before this is called.
+         * @description The roles a group gives its members, by object. Only an administrator of the server may read it.
          */
         get: operations["read-group-access"];
         /**
          * Give a group a role
-         * @description Gives a group a role on the organization, on the file storage or on one printer, or takes it away with an empty role. It writes no grant on the host. The plan then lists the grants the group's members need, which an administrator's browser writes. The host takes operate_resource on the module's instance before this is called.
+         * @description Gives a group a role, or takes it away with an empty role. The objects are the organization local, with viewer or operator; the resource kinds storage and sink, and one printer by its id, with viewer, operator or manager. Anything else is refused with INVALID_REQUEST. It writes no grant on the host. The plan then lists the grants the group's members need, which an administrator reviews and their browser writes. Only an administrator of the server may call it: anybody else is refused with ADMINISTRATOR_REQUIRED, and another extension with NOT_FOR_EXTENSIONS.
          */
         put: operations["set-group-access"];
         post?: never;
@@ -125,13 +125,13 @@ export interface paths {
         };
         /**
          * The people
-         * @description Everybody the module knows: the accounts the server itself holds, the people the identity provider lists, those an administrator added, and anybody who opened the page. Each comes with their groups and their default group. The host takes view_resource on the module's instance before this is called.
+         * @description The people, a page at a time, by name. An administrator is told everybody the module knows: the accounts the server itself holds, the people the identity provider lists, those an administrator added, and anybody who opened the page, each with their groups and their default group. A person who is no administrator is told of themselves. Another extension is told each person's subject and default group and nothing else, and q is not read for it. A page holds fewer people than limit when their rows would not fit one answer: ask for the next from offset plus the number answered.
          */
         get: operations["list-people"];
         put?: never;
         /**
          * Add a person
-         * @description Adds a person by the name they sign in under, for a server whose identity provider the module does not read. A person already known keeps what is known of them. The host takes operate_resource on the module's instance before this is called.
+         * @description Adds a person by the id the server knows them under, for a server whose identity provider the module does not read. The id is lowercase letters, digits and '-', at most 63. A person already known keeps what is known of them. Only an administrator of the server may call it: anybody else is refused with ADMINISTRATOR_REQUIRED, and another extension with NOT_FOR_EXTENSIONS.
          */
         post: operations["add-person"];
         delete?: never;
@@ -149,14 +149,14 @@ export interface paths {
         };
         /**
          * One person
-         * @description One person with their groups. A subject the directory does not hold is refused with PERSON_NOT_FOUND. The host takes view_resource on the module's instance before this is called.
+         * @description One person. An administrator is told of anybody, with their groups. A person who is no administrator is told of themselves, and anybody else reads as PERSON_NOT_FOUND. Another extension is told the subject and the default group and nothing else. A subject the directory does not hold is refused with PERSON_NOT_FOUND.
          */
         get: operations["read-person"];
         put?: never;
         post?: never;
         /**
          * Forget a person
-         * @description Forgets a person an administrator added or who was only seen, with their memberships. One the identity provider or the server lists is refused with HELD_ELSEWHERE, since they would only come back. Their grants on printers are not touched. The host takes operate_resource on the module's instance before this is called.
+         * @description Forgets a person an administrator added or who was only seen, with their memberships. One the identity provider or the server lists is refused with HELD_ELSEWHERE, since they would only come back. Their grants on printers are not touched. Only an administrator of the server may call it: anybody else is refused with ADMINISTRATOR_REQUIRED, and another extension with NOT_FOR_EXTENSIONS.
          */
         delete: operations["remove-person"];
         options?: never;
@@ -174,7 +174,7 @@ export interface paths {
         get?: never;
         /**
          * Set a person's default group
-         * @description Makes a group the person's default, the one a report counts their work under, and takes them out of every other group an administrator put them in. A group of the identity provider can be chosen only by a person the provider lists in it; otherwise it is refused with HELD_ELSEWHERE. null clears the default. The host takes operate_resource on the module's instance before this is called.
+         * @description Makes a group the person's default, the one a report counts their work under, and takes them out of every other group an administrator put them in. A group of the identity provider can be chosen only by a person the provider lists in it; otherwise it is refused with HELD_ELSEWHERE. null clears the default. Only an administrator of the server may call it: anybody else is refused with ADMINISTRATOR_REQUIRED, and another extension with NOT_FOR_EXTENSIONS.
          */
         put: operations["set-person-group"];
         post?: never;
@@ -193,7 +193,7 @@ export interface paths {
         };
         /**
          * The identity provider and when it was read
-         * @description Which identity provider the module reads, when it last read it, and why the last read failed if it did. The host takes view_resource on the module's instance before this is called.
+         * @description Who is calling and whether they are an administrator here. An administrator is also told which identity provider the module reads, when it last read it, why the last read failed if it did, and what it left out. Anybody else is told nothing of the provider. Another extension is refused with NOT_FOR_EXTENSIONS.
          */
         get: operations["read-status"];
         put?: never;
@@ -215,7 +215,7 @@ export interface paths {
         put?: never;
         /**
          * Read the identity provider now
-         * @description Reads the people and the groups of the identity provider into the directory. With none configured it is refused with PROVIDER_NOT_CONFIGURED, and a provider that does not answer with PROVIDER_FAILED. The host takes operate_resource on the module's instance before this is called.
+         * @description Reads the people and the groups of the identity provider into the directory. With none configured it is refused with PROVIDER_NOT_CONFIGURED, and a provider that does not answer with PROVIDER_FAILED. A read that would remove more than half of the groups the provider gave, or that lists fewer than half of the people it listed last time, is refused with SYNC_REFUSED and changes nothing, unless force is sent. Only an administrator of the server may call it: anybody else is refused with ADMINISTRATOR_REQUIRED, and another extension with NOT_FOR_EXTENSIONS.
          */
         post: operations["sync-provider"];
         delete?: never;
@@ -235,10 +235,10 @@ export interface components {
             /** @description The HTTP status, repeated in the body. */
             status: number;
             /**
-             * @description The module's own code. It is outside the core's registry, so it starts with the module's short name.
+             * @description The module's own code. It is outside the core's registry, so it starts with the module's namespace.
              * @enum {string}
              */
-            code: "materials/ACCESS_UNKNOWN" | "materials/BUSY" | "materials/IMPORT_RUNNING" | "materials/INVALID_QUERY" | "materials/LOCATIONS_FULL" | "materials/LOCATION_INVALID" | "materials/LOCATION_TAKEN" | "materials/MATERIAL_INVALID" | "materials/MATERIAL_IN_USE" | "materials/MERGE_REFUSED" | "materials/NOT_FOUND" | "materials/NOT_OPERATOR" | "materials/NOT_REPORTED" | "materials/NO_PRINCIPAL" | "materials/SHELF_FULL" | "materials/SPOOL_ARCHIVED" | "materials/SPOOL_ASSIGNED" | "materials/SPOOL_INVALID" | "materials/SPOOL_ON_ANOTHER_TOOL" | "materials/STORE_FAILED" | "materials/TOOL_REFUSED";
+            code: "com.github.aux.hanzov69.pcl-access-groups/ADMINISTRATOR_REQUIRED" | "com.github.aux.hanzov69.pcl-access-groups/GROUP_NAME_TAKEN" | "com.github.aux.hanzov69.pcl-access-groups/GROUP_NOT_FOUND" | "com.github.aux.hanzov69.pcl-access-groups/HELD_ELSEWHERE" | "com.github.aux.hanzov69.pcl-access-groups/INTERNAL" | "com.github.aux.hanzov69.pcl-access-groups/INVALID_REQUEST" | "com.github.aux.hanzov69.pcl-access-groups/NOT_CONFIGURED" | "com.github.aux.hanzov69.pcl-access-groups/NOT_FOR_EXTENSIONS" | "com.github.aux.hanzov69.pcl-access-groups/PERSON_NOT_FOUND" | "com.github.aux.hanzov69.pcl-access-groups/PROVIDER_FAILED" | "com.github.aux.hanzov69.pcl-access-groups/PROVIDER_NOT_CONFIGURED" | "com.github.aux.hanzov69.pcl-access-groups/ROUTE_NOT_FOUND" | "com.github.aux.hanzov69.pcl-access-groups/SYNC_REFUSED";
             /** @description What went wrong, in one English phrase that never varies. */
             title: string;
             /** @description What went wrong this time. */
@@ -253,14 +253,29 @@ export interface components {
         Status: {
             /** @description Who the host says is calling. */
             principal: string;
-            /** @description Whether the caller is shown everybody. false means they are shown only themselves. */
+            /** @description Whether the caller is an administrator here: shown everybody, and may change things. false means they are shown only themselves. */
             sees_all: boolean;
-            /** @description The identity provider the module reads. Empty for none. */
+            /** @description The identity provider the module reads. Empty for none. Always empty for a caller who is no administrator. */
             provider: string;
-            /** @description When the provider was last read, as RFC 3339. Empty when it never was. */
+            /** @description When the provider was last read, as RFC 3339. Empty when it never was. Always empty for a caller who is no administrator. */
             synced_at: string;
-            /** @description Why the last read failed. Empty when it did not. */
+            /** @description Why the last read failed. Empty when it did not. Always empty for a caller who is no administrator. */
             sync_error: string;
+            /** @description Whether the last read was refused for removing most of what the provider gave before. An administrator may then sync with force. */
+            sync_refused: boolean;
+            /** @description What the last read left out. Empty for a caller who is no administrator. */
+            sync_warnings: components["schemas"]["SyncWarning"][];
+        };
+        SyncWarning: {
+            /**
+             * @description What was left out: a provider's group with the name of a group made here, with the name of another of its groups, or with a name that is not kept; people under a subject the server could not hold; or more warnings than are listed.
+             * @enum {string}
+             */
+            code: "group_name_taken" | "group_name_twice" | "group_name_invalid" | "people_skipped" | "more";
+            /** @description The name of the provider's group, for a warning about one. */
+            name?: string;
+            /** @description How many, for people_skipped and more. */
+            count?: number;
         };
         Group: {
             /** @description The group's id. */
@@ -268,12 +283,12 @@ export interface components {
             /** @description Its name. */
             name: string;
             /**
-             * @description Who holds it: an administrator here, or the identity provider.
+             * @description Who holds it: an administrator here, or the identity provider. Told to an administrator only.
              * @enum {string}
              */
-            source: "manual" | "idp";
-            /** @description How many people are in it. Zero where the group is listed on a person. */
-            members: number;
+            source?: "manual" | "idp";
+            /** @description How many people are in it. Zero where the group is listed on a person. Told to an administrator only. */
+            members?: number;
         };
         Groups: {
             /** @description The groups, by name. */
@@ -292,26 +307,28 @@ export interface components {
         Person: {
             /** @description The subject the server knows the person under, user:<id>. */
             subject: string;
-            /** @description Their display name. Empty when only the subject is known. */
-            name: string;
-            /** @description Their address, when the identity provider gave one. */
+            /** @description Their display name. Empty when only the subject is known. Not told to another extension. */
+            name?: string;
+            /** @description Their address, when the identity provider gave one. Not told to another extension. */
             email?: string;
             /**
-             * @description Where the module learned of them.
+             * @description Where the module learned of them. Not told to another extension.
              * @enum {string}
              */
-            source: "directory" | "idp" | "manual" | "seen";
+            source?: "directory" | "idp" | "manual" | "seen";
             /** @description Their default group: the one marked so, or their only one. Absent when they have none. */
             group?: components["schemas"]["Group"];
-            /** @description Every group they are in. */
-            groups: components["schemas"]["Group"][];
+            /** @description Every group they are in. Not told to another extension. */
+            groups?: components["schemas"]["Group"][];
         };
         People: {
-            /** @description The people, by name. */
+            /** @description One page of the people, by name. */
             people: components["schemas"]["Person"][];
+            /** @description How many people there are in all, or how many match q. */
+            total: number;
         };
         NewPerson: {
-            /** @description The name the person signs in under, with or without user: in front. */
+            /** @description The id the server knows the person under, with or without user: in front: lowercase letters, digits and '-', at most 63. */
             subject: string;
             /** @description Their display name. */
             name?: string;
@@ -324,14 +341,14 @@ export interface components {
         };
         Access: {
             /**
-             * @description What the role is on: the organization, a printer, or a resource kind such as the file storage.
+             * @description What the role is on: the organization, a printer, or a resource kind: the file storage or the extensions.
              * @enum {string}
              */
             object_type: "org" | "device" | "resource_kind";
-            /** @description Which one: local for the organization, a printer's id, or storage. */
+            /** @description Which one: local for the organization, a printer's id, or storage or sink. */
             object_id: string;
             /**
-             * @description The role. Empty takes the role on that object away.
+             * @description The role. Empty takes the role on that object away. The organization has no manager.
              * @enum {string}
              */
             role: "" | "viewer" | "operator" | "manager";
@@ -341,6 +358,8 @@ export interface components {
             access: components["schemas"]["Access"][];
         };
         Grant: {
+            /** @description The person's display name. Empty when only the subject is known. */
+            name: string;
             /** @description The person, by subject. */
             subject: string;
             /**
@@ -357,10 +376,12 @@ export interface components {
             role: "viewer" | "operator" | "manager";
         };
         Plan: {
+            /** @description The grants to withdraw on the host, which are carried out first. */
+            remove: components["schemas"]["Grant"][];
             /** @description The grants to write on the host. */
             add: components["schemas"]["Grant"][];
-            /** @description The grants to withdraw on the host. */
-            remove: components["schemas"]["Grant"][];
+            /** @description How many grants wait in all. More than add and remove hold when there are over 500. */
+            total: number;
         };
         AppliedGrant: {
             /** @description The person, by subject. */
@@ -379,6 +400,20 @@ export interface components {
             role: "viewer" | "operator" | "manager";
             /** @description true records a withdrawal, false or absent a grant written. */
             withdrawn?: boolean;
+        };
+        AppliedGrants: {
+            /** @description The grants written or withdrawn. */
+            grants: components["schemas"]["AppliedGrant"][];
+        };
+        Recorded: {
+            /** @description How many grants were recorded. */
+            recorded: number;
+            /** @description The grants the plan does not hold, which were not recorded. */
+            refused: components["schemas"]["AppliedGrant"][];
+        };
+        SyncRequest: {
+            /** @description true applies a read that removes most of what the provider gave before. */
+            force?: boolean;
         };
         Synced: {
             /** @description How many people the provider holds. */
@@ -405,7 +440,7 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    "record-applied-grant": {
+    "record-applied-grants": {
         parameters: {
             query?: never;
             header?: never;
@@ -414,16 +449,18 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AppliedGrant"];
+                "application/json": components["schemas"]["AppliedGrants"];
             };
         };
         responses: {
-            /** @description Recorded. */
-            204: {
+            /** @description What was recorded. */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["Recorded"];
+                };
             };
             default: components["responses"]["Refused"];
         };
@@ -599,7 +636,14 @@ export interface operations {
     };
     "list-people": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description How many people to answer. More than 500 is read as 500. */
+                limit?: number;
+                /** @description How many people to pass over first. */
+                offset?: number;
+                /** @description Answer only the people whose name, subject or address holds this text, in any case. */
+                q?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -745,7 +789,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SyncRequest"];
+            };
+        };
         responses: {
             /** @description What was read. */
             200: {

@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,7 +25,13 @@ func TestTheManifestPublishesTheCodesDefaults(t *testing.T) {
 		t.Fatalf("read module.yaml: %v", err)
 	}
 
-	for _, value := range []string{defaultSubject, "15"} {
+	// false is the default of idp_allow_http, and the check is the question
+	// that tells an administrator.
+	if !strings.Contains(string(manifest), "checks:\n  - configure_resource\n") {
+		t.Error("module.yaml does not declare the check of configure_resource")
+	}
+
+	for _, value := range []string{defaultSubject, "15", "false"} {
 		if declared := `default: "` + value + `"`; !strings.Contains(string(manifest), declared) {
 			t.Errorf("module.yaml does not declare %s", declared)
 		}
@@ -72,18 +81,32 @@ func TestSettingsAreChecked(t *testing.T) {
 	}
 
 	read, kind, every, err := provider(Settings{
-		IDP: " Authentik ", IDPURL: "http://authentik.example", IDPToken: "t", IDPSyncMinutes: 5,
+		IDP: " Authentik ", IDPURL: "https://authentik.example", IDPToken: "t", IDPSyncMinutes: 5,
 	})
 	if err != nil || read == nil || kind != "authentik" || every != 5*time.Minute {
 		t.Fatalf("the settings read as %q every %s, %v", kind, every, err)
 	}
 
+	// An http address sends the token in the clear, and is taken only on
+	// the operator's word.
+	if _, _, _, err = provider(Settings{IDP: "authentik", IDPURL: "http://authentik.lan", IDPToken: "t"}); !errors.Is(err, errAddress) {
+		t.Errorf("an http address answered %v", err)
+	}
+
+	if _, _, _, err = provider(Settings{
+		IDP: "authentik", IDPURL: "http://authentik.lan", IDPToken: "t", IDPAllowHTTP: true,
+	}); err != nil {
+		t.Errorf("an http address the operator allowed answered %v", err)
+	}
+
 	for what, sent := range map[string]Settings{
-		"an unknown provider": {IDP: "okta", IDPURL: "http://x", IDPToken: "t"},
+		"an unknown provider": {IDP: "okta", IDPURL: "https://x", IDPToken: "t"},
 		"no address":          {IDP: "authentik", IDPToken: "t"},
-		"no token":            {IDP: "authentik", IDPURL: "http://x"},
-		"an unknown subject":  {IDP: "authentik", IDPURL: "http://x", IDPToken: "t", IDPSubject: "hashed"},
-		"a negative interval": {IDP: "authentik", IDPURL: "http://x", IDPToken: "t", IDPSyncMinutes: -1},
+		"no token":            {IDP: "authentik", IDPURL: "https://x"},
+		"an unknown subject":  {IDP: "authentik", IDPURL: "https://x", IDPToken: "t", IDPSubject: "hashed"},
+		"a negative interval": {IDP: "authentik", IDPURL: "https://x", IDPToken: "t", IDPSyncMinutes: -1},
+		"an address of files": {IDP: "authentik", IDPURL: "file:///etc/passwd", IDPToken: "t", IDPAllowHTTP: true},
+		"no scheme":           {IDP: "authentik", IDPURL: "authentik.lan", IDPToken: "t", IDPAllowHTTP: true},
 	} {
 		if _, _, _, err = provider(sent); err == nil {
 			t.Errorf("%s was taken", what)
@@ -138,5 +161,40 @@ func TestEveryRouteIsDocumented(t *testing.T) {
 
 	if documented != count {
 		t.Errorf("openapi.json describes %d operations and the process serves %d", documented, count)
+	}
+}
+
+// TestTheOldLoopStopsBeforeTheNewOneStarts holds a second configure to one
+// sync loop at a time.
+func TestTheOldLoopStopsBeforeTheNewOneStarts(t *testing.T) {
+	var (
+		mu     sync.Mutex
+		events []string
+	)
+
+	say := func(event string) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		events = append(events, event)
+	}
+
+	loop := func(name string) func(context.Context) {
+		return func(ctx context.Context) {
+			say(name + " started")
+			<-ctx.Done()
+			// A loop takes a moment to leave what it was doing.
+			time.Sleep(20 * time.Millisecond)
+			say(name + " stopped")
+		}
+	}
+
+	opened := &database{}
+	opened.swap(nil, http.NotFoundHandler(), loop("first"))
+	opened.swap(nil, http.NotFoundHandler(), loop("second"))
+	opened.close()
+
+	if got, want := strings.Join(events, ", "), "first started, first stopped, second started, second stopped"; got != want {
+		t.Errorf("the loops ran as %q, want %q", got, want)
 	}
 }

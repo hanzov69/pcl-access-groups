@@ -10,12 +10,72 @@ import { bind, type components } from 'access-groups-client';
 type Schemas = components['schemas'];
 
 export type Status = Schemas['Status'];
-export type Person = Schemas['Person'];
+export type Warning = Schemas['SyncWarning'];
 export type Group = Schemas['Group'];
+/** One grant of the plan: a role a person is to gain or to lose on one object. */
+export type Planned = Schemas['Grant'];
+
+/**
+ * A person as the page draws them. The routes leave fields out for a caller
+ * who is another extension. The page is never one, so every field is filled.
+ */
+export interface Person {
+  readonly subject: string;
+  readonly name: string;
+  readonly source: NonNullable<Schemas['Person']['source']>;
+  readonly group: Group | undefined;
+}
+
+const personOf = (sent: Schemas['Person']): Person => ({
+  subject: sent.subject,
+  name: sent.name ?? '',
+  source: sent.source ?? 'seen',
+  group: sent.group,
+});
+
+/** One page of the people, and how many there are in all. */
+export interface People {
+  readonly people: readonly Person[];
+  readonly total: number;
+}
 
 /** The roles an administrator hands out here, least first. */
 export const ROLES = ['viewer', 'operator', 'manager'] as const;
 export type Role = (typeof ROLES)[number];
+
+/** The roles the whole server has. It has no manager. */
+export const ORG_ROLES = ['viewer', 'operator'] as const;
+
+/** The grants waiting: the first of them, the withdrawals first, and how many in all. */
+export interface Plan {
+  readonly remove: readonly Planned[];
+  readonly add: readonly Planned[];
+  readonly total: number;
+}
+
+/**
+ * A grant of the plan that was not carried out. `refused` is one the server
+ * refused, with what it threw. `left` is one the plan no longer held when it
+ * was reported, so no record of it was kept.
+ */
+export interface Failure {
+  readonly grant: Planned;
+  readonly withdrawn: boolean;
+  readonly kind: 'refused' | 'left';
+  readonly thrown?: unknown;
+}
+
+/** How applying a plan went. */
+export interface Outcome {
+  readonly applied: number;
+  readonly failed: readonly Failure[];
+}
+
+/** How many people one read of the list asks for. */
+export const PAGE = 200;
+
+/** How many grants are reported to the module in one request. */
+const BATCH = 100;
 
 /** The organization every printer of the server belongs to. */
 const ORG = 'local';
@@ -66,6 +126,9 @@ const objectOf = (
 const roleOf = (relation: string): Role | undefined =>
   ROLES.find((role) => role === relation);
 
+const nameOf = (sent: readonly { grant: Planned }[], subject: string): string =>
+  sent.find(({ grant }) => grant.subject === subject)?.grant.name ?? '';
+
 /** The routes and the grants, bound onto the host's client. */
 export const directoryOn = (host: ModuleHost) => {
   const routes = bind(host.client);
@@ -105,7 +168,15 @@ export const directoryOn = (host: ModuleHost) => {
 
   return {
     status: () => routes.readStatus({}, signal),
-    people: async () => (await routes.listPeople({}, signal)).people,
+    /** One page of the people whose name, sign-in name or address holds `q`. */
+    people: async (q: string, offset: number): Promise<People> => {
+      const page = await routes.listPeople(
+        { query: { q, offset, limit: PAGE } },
+        signal,
+      );
+
+      return { people: page.people.map(personOf), total: page.total };
+    },
     groups: async () => (await routes.listGroups({}, signal)).groups,
     addPerson: (subject: string, name: string) =>
       routes.addPerson({ body: { subject, name } }, signal),
@@ -118,7 +189,8 @@ export const directoryOn = (host: ModuleHost) => {
       ),
     addGroup: (name: string) => routes.addGroup({ body: { name } }, signal),
     deleteGroup: (id: number) => routes.deleteGroup({ path: { id } }, signal),
-    sync: () => routes.syncProvider({}, signal),
+    /** Reads the provider. `force` applies a read that removes most of what it gave before. */
+    sync: (force: boolean) => routes.syncProvider({ body: { force } }, signal),
 
     /** What a group gives its members, by object. */
     groupAccess: async (id: number): Promise<Access> => {
@@ -138,58 +210,105 @@ export const directoryOn = (host: ModuleHost) => {
 
       return { org, storage, extensions, printers };
     },
-    /** Gives a group a role on one object, or takes it away. It writes no grant: `applyPlan` does. */
+    /** Gives a group a role on one object, or takes it away. It writes no grant: `apply` does. */
     setGroupRole: (id: number, where: Where, role: Role | undefined) =>
       routes.setGroupAccess(
         { path: { id }, body: { ...objectOf(where), role: role ?? '' } },
         signal,
       ),
-    /** How many grants wait to be written or withdrawn for the groups' members. */
-    pending: async (): Promise<number> => {
-      const plan = await routes.readAccessPlan({}, signal);
-
-      return plan.add.length + plan.remove.length;
-    },
+    /** The grants waiting to be written or withdrawn for the groups' members. */
+    plan: (): Promise<Plan> => routes.readAccessPlan({}, signal),
     /**
-     * Carries the plan out as the person signed in: writes each grant the
-     * groups' members need, then withdraws each they no longer have through
-     * a group, and reports every one back. The new grants go first, so a
-     * person whose role changed is never left without one. A refusal stops
-     * it, and what was done stays done and recorded.
+     * Carries out the grants it is given, as the person signed in, and
+     * nothing else: it does not read the plan again, so what is applied is
+     * what the person was shown. The withdrawals go first, then the new
+     * grants. Each stands alone: one the server refuses is kept for the
+     * result and the rest go on. What was done is reported to the module a
+     * hundred at a time. `step` is told how many have been tried.
      */
-    applyPlan: async (): Promise<number> => {
-      const plan = await routes.readAccessPlan({}, signal);
-      for (const grant of plan.add) {
-        await core.writeGrant(
+    apply: async (
+      plan: Plan,
+      step: (done: number) => void,
+    ): Promise<Outcome> => {
+      const changes = [
+        ...plan.remove.map((grant) => ({ grant, withdrawn: true })),
+        ...plan.add.map((grant) => ({ grant, withdrawn: false })),
+      ];
+      const failed: Failure[] = [];
+      let waiting: typeof changes = [];
+      let applied = 0;
+
+      const report = async (): Promise<void> => {
+        if (waiting.length === 0) return;
+        const sent = waiting;
+        waiting = [];
+        const answer = await routes.recordAppliedGrants(
           {
-            path: {
-              object_type: grant.object_type,
-              object_id: grant.object_id,
+            body: {
+              grants: sent.map(({ grant, withdrawn }) => ({
+                subject: grant.subject,
+                object_type: grant.object_type,
+                object_id: grant.object_id,
+                role: grant.role,
+                withdrawn,
+              })),
             },
-            body: { relation: grant.role, subject: grant.subject },
           },
           signal,
         );
-        await routes.recordAppliedGrant({ body: grant }, signal);
-      }
-      for (const grant of plan.remove) {
-        await core.withdrawGrant(
-          {
-            path: {
-              object_type: grant.object_type,
-              object_id: grant.object_id,
-            },
-            query: { relation: grant.role, subject: grant.subject },
-          },
-          signal,
-        );
-        await routes.recordAppliedGrant(
-          { body: { ...grant, withdrawn: true } },
-          signal,
-        );
+        applied += answer.recorded;
+        // The plan changed between the review and the report. The module
+        // keeps no record of such a grant, and the person is told.
+        for (const left of answer.refused) {
+          failed.push({
+            grant: { ...left, name: nameOf(sent, left.subject) },
+            withdrawn: left.withdrawn ?? false,
+            kind: 'left',
+          });
+        }
+      };
+
+      let done = 0;
+      try {
+        for (const change of changes) {
+          if (signal.aborted) break;
+          const { grant, withdrawn } = change;
+          const path = {
+            object_type: grant.object_type,
+            object_id: grant.object_id,
+          };
+          try {
+            if (withdrawn) {
+              await core.withdrawGrant(
+                {
+                  path,
+                  query: { relation: grant.role, subject: grant.subject },
+                },
+                signal,
+              );
+            } else {
+              await core.writeGrant(
+                {
+                  path,
+                  body: { relation: grant.role, subject: grant.subject },
+                },
+                signal,
+              );
+            }
+            waiting.push(change);
+          } catch (thrown) {
+            failed.push({ grant, withdrawn, kind: 'refused', thrown });
+          }
+          done += 1;
+          step(done);
+          if (waiting.length >= BATCH) await report();
+        }
+      } finally {
+        // What was written is reported even when the loop stopped early.
+        await report();
       }
 
-      return plan.add.length + plan.remove.length;
+      return { applied, failed };
     },
 
     /**

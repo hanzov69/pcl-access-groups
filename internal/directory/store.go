@@ -7,10 +7,14 @@
 package directory
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -59,7 +63,17 @@ var (
 	// ErrProvided reports a change to something the identity provider or
 	// the server's own directory holds, which is changed there.
 	ErrProvided = errors.New("directory: that is held by the identity provider or the server")
+	// ErrSyncRefused reports a read of the identity provider that would
+	// remove more than half of what it gave before, and was not applied.
+	ErrSyncRefused = errors.New("directory: the sync was not applied")
 )
+
+// refusedSync is ErrSyncRefused with what the provider listed, in words an
+// administrator reads on the page.
+type refusedSync string
+
+func (r refusedSync) Error() string        { return string(r) }
+func (r refusedSync) Is(target error) bool { return target == ErrSyncRefused }
 
 // Store is the directory on one database handle.
 type Store struct {
@@ -104,15 +118,40 @@ type execer interface {
 
 // SeePerson records a person, or what is newly known of one already held. A
 // name or an address already held is kept when none is given, and a source
-// that says more is not replaced by one that says less.
+// that says more is not replaced by one that says less. A subject the host
+// could not hold is not recorded.
 func (s *Store) SeePerson(ctx context.Context, p Person) error {
 	return s.seePerson(ctx, s.db, p)
 }
 
+// SeePeople records several people as SeePerson does, in one transaction.
+func (s *Store) SeePeople(ctx context.Context, people []Person) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("record the people: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	for _, p := range people {
+		if err = s.seePerson(ctx, tx, p); err != nil {
+			return err
+		}
+	}
+
+	if err = tx.Commit(); err != nil {
+		return fmt.Errorf("record the people: %w", err)
+	}
+
+	return nil
+}
+
 func (s *Store) seePerson(ctx context.Context, db execer, p Person) error {
-	if p.Subject == "" {
+	if !ValidSubject(p.Subject) {
 		return nil
 	}
+
+	p.Name, p.Email = CleanText(p.Name, MaxName), CleanText(p.Email, MaxEmail)
 
 	var held string
 
@@ -184,8 +223,42 @@ func (s *Store) RemovePerson(ctx context.Context, subject string) error {
 // People answers everybody the directory holds, by name and then subject,
 // each with their groups.
 func (s *Store) People(ctx context.Context) ([]Member, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT subject, name, email, source FROM people ORDER BY LOWER(name), subject`)
+	return s.members(ctx, `SELECT subject, name, email, source FROM people ORDER BY LOWER(name), subject`)
+}
+
+// PeoplePage answers one page of the people whose name, subject or address
+// holds search, in any case, by name and then subject, each with their
+// groups, and how many match in all. An empty search matches everybody.
+func (s *Store) PeoplePage(ctx context.Context, search string, limit, offset int) ([]Member, int, error) {
+	// The three wildcards of LIKE are escaped, so the search is read as text.
+	pattern := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).
+		Replace(strings.ToLower(strings.TrimSpace(search))) + "%"
+
+	const matching = ` FROM people
+		WHERE LOWER(name) LIKE $1 ESCAPE '\' OR LOWER(subject) LIKE $1 ESCAPE '\' OR LOWER(email) LIKE $1 ESCAPE '\'`
+
+	var total int
+
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*)`+matching, pattern).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count the people: %w", err)
+	}
+
+	out, err := s.members(ctx,
+		`SELECT subject, name, email, source`+matching+` ORDER BY LOWER(name), subject LIMIT $2 OFFSET $3`,
+		pattern, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	return out, total, nil
+}
+
+// membershipChunk is how many subjects one read of the memberships names.
+const membershipChunk = 100
+
+// members answers the people a query selects, each with their groups.
+func (s *Store) members(ctx context.Context, query string, args ...any) ([]Member, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the people: %w", err)
 	}
@@ -216,16 +289,50 @@ func (s *Store) People(ctx context.Context) ([]Member, error) {
 		return nil, fmt.Errorf("read the people: %w", err)
 	}
 
-	rows, err = s.db.QueryContext(ctx, `
+	marked := map[string]int64{}
+
+	for chunk := range slices.Chunk(out, membershipChunk) {
+		if err = s.groupsOf(ctx, chunk, func(subject string, g Group, isDefault bool) {
+			i := index[subject]
+			out[i].Groups = append(out[i].Groups, g)
+
+			if isDefault {
+				marked[subject] = g.ID
+			}
+		}); err != nil {
+			return nil, err
+		}
+	}
+
+	for i := range out {
+		out[i].Group = defaultOf(out[i].Groups, marked[out[i].Subject])
+	}
+
+	return out, nil
+}
+
+// groupsOf reads the groups of a few people, by name, and hands each to add.
+func (s *Store) groupsOf(ctx context.Context, people []Member, add func(subject string, g Group, isDefault bool)) error {
+	if len(people) == 0 {
+		return nil
+	}
+
+	places := make([]string, len(people))
+	args := make([]any, len(people))
+
+	for i, m := range people {
+		places[i], args[i] = "$"+strconv.Itoa(i+1), m.Subject
+	}
+
+	rows, err := s.db.QueryContext(ctx, `
 		SELECT m.subject, m.is_default, g.id, g.name, g.source, g.external_id
-		FROM memberships m JOIN ugroups g ON g.id = m.group_id ORDER BY LOWER(g.name)`)
+		FROM memberships m JOIN ugroups g ON g.id = m.group_id
+		WHERE m.subject IN (`+strings.Join(places, ", ")+`) ORDER BY LOWER(g.name)`, args...)
 	if err != nil {
-		return nil, fmt.Errorf("read the memberships: %w", err)
+		return fmt.Errorf("read the memberships: %w", err)
 	}
 
 	defer func() { _ = rows.Close() }()
-
-	marked := map[string]int64{}
 
 	for rows.Next() {
 		var (
@@ -235,27 +342,18 @@ func (s *Store) People(ctx context.Context) ([]Member, error) {
 		)
 
 		if err = rows.Scan(&subject, &isDefault, &g.ID, &g.Name, &source, &g.ExternalID); err != nil {
-			return nil, fmt.Errorf("read the memberships: %w", err)
-		}
-
-		i, held := index[subject]
-		if !held {
-			continue
+			return fmt.Errorf("read the memberships: %w", err)
 		}
 
 		g.Source = Source(source)
-		out[i].Groups = append(out[i].Groups, g)
-
-		if isDefault != 0 {
-			marked[subject] = g.ID
-		}
+		add(subject, g, isDefault != 0)
 	}
 
-	for i := range out {
-		out[i].Group = defaultOf(out[i].Groups, marked[out[i].Subject])
+	if err = rows.Err(); err != nil {
+		return fmt.Errorf("read the memberships: %w", err)
 	}
 
-	return out, rows.Err()
+	return nil
 }
 
 // defaultOf picks a person's default group: the one marked, else their only
@@ -275,20 +373,54 @@ func defaultOf(groups []Group, marked int64) *Group {
 }
 
 // Person answers one person with their groups, and ErrNoPerson for a subject
-// the directory does not hold.
+// the directory does not hold. It reads that person's rows and no others.
 func (s *Store) Person(ctx context.Context, subject string) (Member, error) {
-	people, err := s.People(ctx)
+	found, err := s.members(ctx, `SELECT subject, name, email, source FROM people WHERE subject = $1`, subject)
 	if err != nil {
 		return Member{}, err
 	}
 
-	for _, p := range people {
-		if p.Subject == subject {
-			return p, nil
+	if len(found) == 0 {
+		return Member{}, ErrNoPerson
+	}
+
+	return found[0], nil
+}
+
+// Names answers the display name of each subject the directory holds, for
+// the few subjects of one page.
+func (s *Store) Names(ctx context.Context, subjects []string) (map[string]string, error) {
+	out := make(map[string]string, len(subjects))
+
+	for chunk := range slices.Chunk(subjects, membershipChunk) {
+		places := make([]string, len(chunk))
+		args := make([]any, len(chunk))
+
+		for i, subject := range chunk {
+			places[i], args[i] = "$"+strconv.Itoa(i+1), subject
+		}
+
+		rows, err := s.db.QueryContext(ctx,
+			`SELECT subject, name FROM people WHERE subject IN (`+strings.Join(places, ", ")+`)`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("read the names: %w", err)
+		}
+
+		for rows.Next() {
+			var subject, name string
+			if err = rows.Scan(&subject, &name); err != nil {
+				break
+			}
+
+			out[subject] = name
+		}
+
+		if err = errors.Join(err, rows.Err(), rows.Close()); err != nil {
+			return nil, fmt.Errorf("read the names: %w", err)
 		}
 	}
 
-	return Member{}, ErrNoPerson
+	return out, nil
 }
 
 // Groups answers every group by name, with how many people are in each.
@@ -389,8 +521,8 @@ func (s *Store) RenameGroup(ctx context.Context, id int64, name string) error {
 	return nil
 }
 
-// DeleteGroup deletes a group an administrator made, and answers the people
-// who were in it. One the identity provider holds would only come back, and
+// DeleteGroup deletes a group an administrator made, with the roles it gave,
+// and answers the people who were in it. One the identity provider holds would only come back, and
 // is refused.
 func (s *Store) DeleteGroup(ctx context.Context, id int64) ([]string, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -423,6 +555,12 @@ func (s *Store) DeleteGroup(ctx context.Context, id int64) ([]string, error) {
 	// The memberships are deleted here and not left to the cascade: SQLite
 	// honours it only with foreign keys switched on for the connection.
 	if _, err = tx.ExecContext(ctx, `DELETE FROM memberships WHERE group_id = $1`, id); err != nil {
+		return nil, fmt.Errorf("delete group %d: %w", id, err)
+	}
+
+	// What the group gave goes with it, so the plan withdraws it from the
+	// people who were in it.
+	if _, err = tx.ExecContext(ctx, `DELETE FROM group_roles WHERE group_id = $1`, id); err != nil {
 		return nil, fmt.Errorf("delete group %d: %w", id, err)
 	}
 
@@ -544,6 +682,9 @@ func (s *Store) SetGroup(ctx context.Context, subject string, groupID *int64) er
 type Provided struct {
 	People []Person
 	Groups []ProvidedGroup
+	// Skipped is how many people the provider listed under a subject the
+	// server could not hold, who are not among People.
+	Skipped int
 }
 
 // ProvidedGroup is one group of the identity provider.
@@ -552,20 +693,124 @@ type ProvidedGroup struct {
 	Members          []string
 }
 
+// The codes of a Warning.
+const (
+	// WarnNameTaken is a provider's group with the name of a group an
+	// administrator made here.
+	WarnNameTaken = "group_name_taken"
+	// WarnNameTwice is a provider's group with the name another of its
+	// groups already has here.
+	WarnNameTwice = "group_name_twice"
+	// WarnNameInvalid is a provider's group with a name the directory does
+	// not keep: empty, too long, or with a control character.
+	WarnNameInvalid = "group_name_invalid"
+	// WarnPeopleSkipped is people the provider listed under a subject the
+	// server could not hold.
+	WarnPeopleSkipped = "people_skipped"
+	// WarnMore is the warnings left out of a long list.
+	WarnMore = "more"
+)
+
+// Warning is one thing the last sync left out, for an administrator to read.
+type Warning struct {
+	Code  string `json:"code"`
+	Name  string `json:"name,omitempty"`
+	Count int    `json:"count,omitempty"`
+}
+
+// The values a sync keeps for itself.
+const (
+	syncedKey   = "idp.synced_at"
+	warningsKey = "idp.warnings"
+	listedKey   = "idp.people"
+)
+
+// The bounds of one sync.
+const (
+	// guardFloor is how many people or groups the provider must have given
+	// before a sync that loses most of them is refused.
+	guardFloor = 4
+	// maxWarnings is how many warnings one sync keeps.
+	maxWarnings = 50
+)
+
+// Warnings answers what the last sync left out.
+func (s *Store) Warnings(ctx context.Context) ([]Warning, error) {
+	kept, err := s.Value(ctx, warningsKey)
+	if err != nil || kept == "" {
+		return nil, err
+	}
+
+	var out []Warning
+	if err = json.Unmarshal([]byte(kept), &out); err != nil {
+		return nil, fmt.Errorf("read the warnings of the sync: %w", err)
+	}
+
+	return out, nil
+}
+
+// heldGroup is a group of the provider as the directory holds it.
+type heldGroup struct {
+	id        int64
+	name, key string
+}
+
+// taken is a group of the provider the sync takes, under the name it has
+// here.
+type taken struct {
+	ProvidedGroup
+
+	name string
+}
+
 // Sync brings the directory to what the identity provider holds, in one
-// transaction: its people, its groups and who is in them. A group there with
-// the name of one an administrator made here takes that group over, and who
-// is in it is from then on what the provider says: a person put in it by hand
-// whom the provider does not list there leaves it. A group or a membership
-// the provider no longer holds goes. Groups an administrator made that the
-// provider does not have, and who is in them, are left alone.
-func (s *Store) Sync(ctx context.Context, p Provided) error {
+// transaction: its people, its groups and who is in them. A group or a
+// membership the provider no longer holds goes. Groups an administrator made,
+// and who is in them, are left alone.
+//
+// A provider's group never takes the place of another group. One with the
+// name of a group an administrator made is left out, and of two with one
+// name the first by the provider's id has it. A group left out that the
+// directory already holds keeps the name it has here. Each is kept as a
+// warning.
+//
+// A sync that would remove more than half of the groups the provider gave,
+// or that lists fewer than half of the people it listed last time, is
+// refused with ErrSyncRefused unless force is set. A provider that answers
+// nothing by mistake then takes nobody's access away.
+func (s *Store) Sync(ctx context.Context, p Provided, force bool) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("sync with the identity provider: %w", err)
 	}
 
 	defer func() { _ = tx.Rollback() }()
+
+	skipped := p.Skipped
+	listed := map[string]bool{}
+
+	for _, person := range p.People {
+		if !ValidSubject(person.Subject) {
+			skipped++
+
+			continue
+		}
+
+		listed[person.Subject] = true
+	}
+
+	held, manual, err := groupNames(ctx, tx)
+	if err != nil {
+		return err
+	}
+
+	takes, warnings := chooseGroups(p.Groups, held, manual)
+
+	if !force {
+		if err = s.guard(ctx, tx, len(listed), takes, held); err != nil {
+			return err
+		}
+	}
 
 	for _, person := range p.People {
 		person.Source = SourceIDP
@@ -584,57 +829,56 @@ func (s *Store) Sync(ctx context.Context, p Provided) error {
 		return fmt.Errorf("clear the provider's memberships: %w", err)
 	}
 
-	kept := map[int64]bool{}
-	stale := map[int64]bool{}
-
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM ugroups WHERE source = 'idp'`)
-	if err != nil {
-		return fmt.Errorf("read the provider's groups: %w", err)
+	// The provider's groups let go of their names first, so two that swapped
+	// names, or one that took the name another gave up, can be written in
+	// any order. No real name begins with a space.
+	if _, err = tx.ExecContext(ctx,
+		`UPDATE ugroups SET name_key = ' idp:' || CAST(id AS TEXT) WHERE source = 'idp'`); err != nil {
+		return fmt.Errorf("record the provider's groups: %w", err)
 	}
 
-	for rows.Next() {
-		var id int64
-		if err = rows.Scan(&id); err != nil {
-			_ = rows.Close()
+	for _, g := range takes {
+		was, known := held[g.ExternalID]
+		if known {
+			delete(held, g.ExternalID)
 
-			return fmt.Errorf("read the provider's groups: %w", err)
+			_, err = tx.ExecContext(ctx,
+				`UPDATE ugroups SET name = $2, name_key = $3 WHERE id = $1`, was.id, g.name, key(g.name))
+		} else {
+			err = tx.QueryRowContext(ctx, `
+				INSERT INTO ugroups (name, name_key, source, external_id, created_at)
+				VALUES ($1, $2, 'idp', $3, $4) RETURNING id`, g.name, key(g.name), g.ExternalID, s.at()).Scan(&was.id)
 		}
 
-		stale[id] = true
-	}
-
-	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
-		return fmt.Errorf("read the provider's groups: %w", err)
-	}
-
-	for _, g := range p.Groups {
-		id, groupErr := s.provided(ctx, tx, g)
-		if groupErr != nil {
-			return groupErr
+		if err != nil {
+			return fmt.Errorf("record the group %s: %w", g.name, err)
 		}
-
-		kept[id] = true
 
 		for _, subject := range g.Members {
+			// Only a person the provider itself listed is put in its group.
+			if !listed[subject] {
+				continue
+			}
+
 			if _, err = tx.ExecContext(ctx, `
 				INSERT INTO memberships (subject, group_id, source, is_default) VALUES ($1, $2, 'idp', 0)
-				ON CONFLICT (subject, group_id) DO UPDATE SET source = 'idp'`, subject, id); err != nil {
-				return fmt.Errorf("record who is in %s: %w", g.Name, err)
+				ON CONFLICT (subject, group_id) DO UPDATE SET source = 'idp'`, subject, was.id); err != nil {
+				return fmt.Errorf("record who is in %s: %w", g.name, err)
 			}
 		}
 	}
 
-	for id := range stale {
-		if kept[id] {
-			continue
-		}
-
-		if _, err = tx.ExecContext(ctx, `DELETE FROM memberships WHERE group_id = $1`, id); err != nil {
-			return fmt.Errorf("drop a group the provider no longer holds: %w", err)
-		}
-
-		if _, err = tx.ExecContext(ctx, `DELETE FROM ugroups WHERE id = $1`, id); err != nil {
-			return fmt.Errorf("drop a group the provider no longer holds: %w", err)
+	// What is left is what the provider no longer holds. The roles it gave go
+	// with it, so the plan withdraws them.
+	for _, gone := range held {
+		for _, query := range []string{
+			`DELETE FROM memberships WHERE group_id = $1`,
+			`DELETE FROM group_roles WHERE group_id = $1`,
+			`DELETE FROM ugroups WHERE id = $1`,
+		} {
+			if _, err = tx.ExecContext(ctx, query, gone.id); err != nil {
+				return fmt.Errorf("drop a group the provider no longer holds: %w", err)
+			}
 		}
 	}
 
@@ -646,56 +890,151 @@ func (s *Store) Sync(ctx context.Context, p Provided) error {
 		return fmt.Errorf("clear the provider's memberships: %w", err)
 	}
 
-	if _, err = tx.ExecContext(ctx, `
-		INSERT INTO kv (key, value) VALUES ('idp.synced_at', $1)
-		ON CONFLICT (key) DO UPDATE SET value = excluded.value`, s.at()); err != nil {
+	if skipped > 0 {
+		warnings = append(warnings, Warning{Code: WarnPeopleSkipped, Count: skipped})
+	}
+
+	if len(warnings) > maxWarnings {
+		warnings = append(warnings[:maxWarnings], Warning{Code: WarnMore, Count: len(warnings) - maxWarnings})
+	}
+
+	said, err := json.Marshal(warnings)
+	if err != nil {
 		return fmt.Errorf("record the sync: %w", err)
 	}
 
-	return tx.Commit()
-}
-
-// provided answers the id of the group the provider holds, making it, or
-// taking over the group of that name, when the directory has none for it.
-func (s *Store) provided(ctx context.Context, tx *sql.Tx, g ProvidedGroup) (int64, error) {
-	name := strings.TrimSpace(g.Name)
-
-	var id int64
-
-	err := tx.QueryRowContext(ctx,
-		`SELECT id FROM ugroups WHERE source = 'idp' AND external_id = $1`, g.ExternalID).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = tx.QueryRowContext(ctx, `SELECT id FROM ugroups WHERE name_key = $1`, key(name)).Scan(&id)
-	}
-
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		err = tx.QueryRowContext(ctx, `
-			INSERT INTO ugroups (name, name_key, source, external_id, created_at)
-			VALUES ($1, $2, 'idp', $3, $4) RETURNING id`, name, key(name), g.ExternalID, s.at()).Scan(&id)
-	case err == nil:
-		// Another group may hold the new name. The provider's group then
-		// keeps the name it has here, which is better than failing the sync.
-		var taken int
-
-		if err = tx.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM ugroups WHERE name_key = $1 AND id <> $2`, key(name), id).Scan(&taken); err == nil {
-			if taken == 0 {
-				_, err = tx.ExecContext(ctx, `
-					UPDATE ugroups SET name = $2, name_key = $3, source = 'idp', external_id = $4 WHERE id = $1`,
-					id, name, key(name), g.ExternalID)
-			} else {
-				_, err = tx.ExecContext(ctx,
-					`UPDATE ugroups SET source = 'idp', external_id = $2 WHERE id = $1`, id, g.ExternalID)
-			}
+	for k, value := range map[string]string{
+		syncedKey: s.at(), warningsKey: string(said), listedKey: strconv.Itoa(len(listed)),
+	} {
+		if err = setValue(ctx, tx, k, value); err != nil {
+			return err
 		}
 	}
 
-	if err != nil {
-		return 0, fmt.Errorf("record the group %s: %w", name, err)
+	if err = tx.Commit(); err != nil {
+		return fmt.Errorf("sync with the identity provider: %w", err)
 	}
 
-	return id, nil
+	return nil
+}
+
+// groupNames answers the provider's groups the directory holds, by their id
+// at the provider, and the names of the groups an administrator made.
+func groupNames(ctx context.Context, tx *sql.Tx) (map[string]heldGroup, map[string]bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, name, name_key, source, external_id FROM ugroups`)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the groups: %w", err)
+	}
+
+	defer func() { _ = rows.Close() }()
+
+	held, manual := map[string]heldGroup{}, map[string]bool{}
+
+	for rows.Next() {
+		var (
+			g                  heldGroup
+			source, externalID string
+		)
+
+		if err = rows.Scan(&g.id, &g.name, &g.key, &source, &externalID); err != nil {
+			return nil, nil, fmt.Errorf("read the groups: %w", err)
+		}
+
+		if Source(source) == SourceIDP {
+			held[externalID] = g
+		} else {
+			manual[g.key] = true
+		}
+	}
+
+	if err = rows.Err(); err != nil {
+		return nil, nil, fmt.Errorf("read the groups: %w", err)
+	}
+
+	return held, manual, nil
+}
+
+// chooseGroups decides which of the provider's groups the sync takes and
+// under what name, in the order of their ids at the provider, and what it
+// leaves out.
+func chooseGroups(provided []ProvidedGroup, held map[string]heldGroup, manual map[string]bool) ([]taken, []Warning) {
+	sorted := slices.Clone(provided)
+	slices.SortStableFunc(sorted, func(a, b ProvidedGroup) int { return cmp.Compare(a.ExternalID, b.ExternalID) })
+
+	var (
+		takes    []taken
+		warnings []Warning
+		named    = map[string]bool{}
+		seen     = map[string]bool{}
+	)
+
+	for _, g := range sorted {
+		if g.ExternalID == "" || seen[g.ExternalID] {
+			continue
+		}
+
+		seen[g.ExternalID] = true
+		name := strings.TrimSpace(g.Name)
+
+		refusal := ""
+
+		switch {
+		case name == "" || !ValidText(name, MaxGroupName):
+			refusal = WarnNameInvalid
+		case manual[key(name)]:
+			refusal = WarnNameTaken
+		case named[key(name)]:
+			refusal = WarnNameTwice
+		}
+
+		if refusal != "" {
+			warnings = append(warnings, Warning{Code: refusal, Name: CleanText(name, MaxGroupName)})
+
+			// A group already here keeps the name it has, while nothing
+			// else took it.
+			was, known := held[g.ExternalID]
+			if !known || named[was.key] {
+				continue
+			}
+
+			name = was.name
+		}
+
+		named[key(name)] = true
+		takes = append(takes, taken{ProvidedGroup: g, name: name})
+	}
+
+	return takes, warnings
+}
+
+// guard refuses a sync that loses most of what the provider gave before.
+// The people are counted against how many the last sync listed, since a
+// person the provider drops stays in the directory.
+func (s *Store) guard(ctx context.Context, tx *sql.Tx, people int, takes []taken, held map[string]heldGroup) error {
+	kept := 0
+
+	for _, g := range takes {
+		if _, known := held[g.ExternalID]; known {
+			kept++
+		}
+	}
+
+	if had := len(held); had >= guardFloor && (had-kept)*2 > had {
+		return refusedSync(fmt.Sprintf("the provider listed %d of %d groups; not applied", kept, had))
+	}
+
+	var before string
+
+	err := tx.QueryRowContext(ctx, `SELECT value FROM kv WHERE key = $1`, listedKey).Scan(&before)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("read %s: %w", listedKey, err)
+	}
+
+	if had, _ := strconv.Atoi(before); had >= guardFloor && (had-people)*2 > had {
+		return refusedSync(fmt.Sprintf("the provider listed %d of %d people; not applied", people, had))
+	}
+
+	return nil
 }
 
 // Value answers a value the module kept for itself, empty when it kept none.
@@ -716,7 +1055,11 @@ func (s *Store) Value(ctx context.Context, k string) (string, error) {
 
 // SetValue keeps a value for the module.
 func (s *Store) SetValue(ctx context.Context, k, value string) error {
-	_, err := s.db.ExecContext(ctx, `
+	return setValue(ctx, s.db, k, value)
+}
+
+func setValue(ctx context.Context, db execer, k, value string) error {
+	_, err := db.ExecContext(ctx, `
 		INSERT INTO kv (key, value) VALUES ($1, $2)
 		ON CONFLICT (key) DO UPDATE SET value = excluded.value`, k, value)
 	if err != nil {

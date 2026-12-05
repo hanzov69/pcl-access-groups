@@ -6,7 +6,7 @@
 // # The routes
 //
 //	GET    /status                    the identity provider, and when it was last read
-//	GET    /people                    the people, each with their groups
+//	GET    /people                    the people, each with their groups, a page at a time
 //	POST   /people                    add a person by the name they sign in under
 //	GET    /people/{subject}          one person
 //	DELETE /people/{subject}          forget a person added by hand
@@ -17,13 +17,15 @@
 //	DELETE /groups/{id}               delete a group
 //	GET    /groups/{id}/access        what a group's members may do
 //	PUT    /groups/{id}/access        give a group a role on the server, the storage or a printer
-//	GET    /access/plan               the grants to write and withdraw for the groups' members
-//	POST   /access/applied            record a grant the administrator's browser wrote or withdrew
+//	GET    /access/plan               the grants to withdraw and write for the groups' members
+//	POST   /access/applied            record the grants the administrator's browser wrote or withdrew
 //	POST   /sync                      read the identity provider now
 //
 // Each path is relative to the mount. The host takes view_resource on the
-// instance before a read and operate_resource before a write. The handlers
-// are in internal/routes.
+// instance before a read and operate_resource before a write, and nothing of
+// another extension. The routes themselves let only an administrator of the
+// server change anything or read the whole directory. The handlers are in
+// internal/routes.
 //
 // # What it does not do
 //
@@ -31,7 +33,8 @@
 // browser half, as the administrator who is signed in, through the host's
 // own grants API: a module's process has no way to write one. For a group,
 // this process keeps the roles and answers a plan of the grants its members
-// need, and the browser half writes them and reports each back.
+// need. The browser half shows them to the administrator, writes the ones
+// the administrator confirms, and reports them back.
 //
 // # Settings
 //
@@ -48,6 +51,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -112,8 +116,10 @@ const (
 type Settings struct {
 	IDP            string `json:"idp"`
 	IDPURL         string `json:"idp_url"`
+	IDPAllowHTTP   bool   `json:"idp_allow_http"`
 	IDPToken       string `json:"idp_token"`
 	IDPSubject     string `json:"idp_subject"`
+	IDPIssuer      string `json:"idp_issuer"`
 	IDPOnlyGroup   string `json:"idp_only_group"`
 	IDPSyncGroups  bool   `json:"idp_sync_groups"`
 	IDPGroupPrefix string `json:"idp_group_prefix"`
@@ -125,6 +131,7 @@ var (
 	errSubject    = errors.New("idp_subject must be username, email, uuid or id")
 	errIncomplete = errors.New("idp is set, and idp_url or idp_token is empty")
 	errMinutes    = errors.New("idp_sync_minutes must be zero or more")
+	errAddress    = errors.New("idp_url must be an https address, or an http one with idp_allow_http set")
 	errNoDatabase = errors.New("the operator granted this module no database. Approve its needs.database request")
 )
 
@@ -159,8 +166,17 @@ func provider(sent Settings) (routes.Provider, string, time.Duration, error) {
 		return nil, "", 0, errMinutes
 	}
 
+	// The token is sent to this address, so it is https unless the operator
+	// said otherwise.
+	address, err := url.Parse(strings.TrimSpace(sent.IDPURL))
+	if err != nil || address.Host == "" ||
+		(address.Scheme != "https" && (address.Scheme != "http" || !sent.IDPAllowHTTP)) {
+		return nil, "", 0, errAddress
+	}
+
 	reader := idp.Authentik{
-		URL: strings.TrimSpace(sent.IDPURL), Token: sent.IDPToken, Subject: subject,
+		URL: strings.TrimSpace(sent.IDPURL), AllowHTTP: sent.IDPAllowHTTP, Token: sent.IDPToken,
+		Subject: subject, Issuer: strings.TrimSpace(sent.IDPIssuer),
 		Only: strings.TrimSpace(sent.IDPOnlyGroup), Groups: sent.IDPSyncGroups,
 		Prefix: sent.IDPGroupPrefix, Client: &http.Client{Timeout: providerTimeout},
 	}
@@ -252,8 +268,22 @@ func methods(opened *database, conn *wirerpc.Conn) wirerpc.Methods {
 
 				log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 				bus := busapi.NewClient(conn)
+				store := directory.New(db, time.Now)
 
-				served := routes.New(directory.New(db, time.Now), accessapi.NewClient(conn), read, kind,
+				// What an earlier release let in and this one refuses goes
+				// before anything is served or planned from it.
+				dropped, err := store.Tidy(ctx)
+				if err != nil {
+					_ = db.Close()
+
+					return wirerpc.Configured{}, err
+				}
+
+				if dropped > 0 {
+					log.WarnContext(ctx, "rows this release does not take were dropped", "rows", dropped)
+				}
+
+				served := routes.New(store, accessapi.NewClient(conn), read, kind,
 					// A module is silent until an operator says what it may
 					// publish, so a refused emission is not a failure.
 					func(ctx context.Context, c routes.Changed) {
@@ -288,7 +318,7 @@ func follow(ctx context.Context, served *routes.Routes, configured bool, every t
 	}
 
 	for {
-		if people, groups, err := served.Sync(ctx); err != nil {
+		if people, groups, err := served.Sync(ctx, false); err != nil {
 			log.WarnContext(ctx, "the identity provider was not read", "error", err)
 		} else {
 			log.InfoContext(ctx, "the identity provider was read", "people", people, "groups", groups)
@@ -309,6 +339,8 @@ func follow(ctx context.Context, served *routes.Routes, configured bool, every t
 // database is the handle plugin.configure opened, the routes it serves, and
 // what runs beside them. A second configure replaces them all.
 type database struct {
+	// turn is held for the whole of one swap. mu guards the fields.
+	turn        sync.Mutex
 	mu          sync.Mutex
 	db          *sql.DB
 	served      http.Handler
@@ -316,6 +348,20 @@ type database struct {
 }
 
 func (d *database) swap(next *sql.DB, served http.Handler, runners ...func(context.Context)) {
+	// One swap at a time, so what one stops is what the one before started.
+	d.turn.Lock()
+	defer d.turn.Unlock()
+
+	d.mu.Lock()
+	old, stopOld := d.db, d.stopRunning
+	d.mu.Unlock()
+
+	// What ran beside the old routes stops before anything new starts, so
+	// two loops never read the provider or write the directory at once.
+	if stopOld != nil {
+		stopOld()
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 
 	var running sync.WaitGroup
@@ -324,16 +370,9 @@ func (d *database) swap(next *sql.DB, served http.Handler, runners ...func(conte
 		running.Go(func() { run(ctx) })
 	}
 
-	stop := func() { cancel(); running.Wait() }
-
 	d.mu.Lock()
-	old, oldRunning := d.db, d.stopRunning
-	d.db, d.served, d.stopRunning = next, served, stop
+	d.db, d.served, d.stopRunning = next, served, func() { cancel(); running.Wait() }
 	d.mu.Unlock()
-
-	if oldRunning != nil {
-		oldRunning()
-	}
 
 	if old != nil {
 		_ = old.Close()

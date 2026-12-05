@@ -7,7 +7,7 @@
 
 name: access-groups
 kind: sink
-version: 0.1.0
+version: 0.1.1
 license: OCL v1.1 + Micro v1 + NoSaaS v1 + SWAtt v1
 title: Access & Groups
 summary: Lists the people who can sign in, including those from an identity provider, puts them in groups, and lets an administrator set what each may do on each printer.
@@ -46,7 +46,11 @@ options:
   - key: idp_url
     type: string
     default: ""
-    summary: The address of the identity provider, such as https://authentik.example.
+    summary: The address of the identity provider, such as https://authentik.example. It must be https unless idp_allow_http is set.
+  - key: idp_allow_http
+    type: bool
+    default: "false"
+    summary: Whether idp_url may be an http address. The API token then travels in the clear.
   - key: idp_token
     type: secret
     default: ""
@@ -55,6 +59,10 @@ options:
     type: string
     default: "username"
     summary: What the provider names a person by to this server, its subject mode for the server's application. One of username, email, uuid and id.
+  - key: idp_issuer
+    type: string
+    default: ""
+    summary: The issuer this server signs people in with, the value of core.auth.issuer. A person whose name at the provider is no id of the server, such as an address, is listed only when this is set.
   - key: idp_only_group
     type: string
     default: ""
@@ -79,10 +87,12 @@ egress:
     why: Reads the people and the groups the identity provider holds, so they can be listed and given access before they have signed in.
     sends: The API token in idp_token, and the request for the list of users.
 
-# Ask whether the person calling may operate this kind of module, which is
-# how an administrator is told from a person who is shown only themselves.
+# Ask whether the person calling may configure this kind of module, which is
+# how an administrator is told from a person who is shown only themselves. It
+# is the action the server takes before a person may write a grant on a
+# resource kind, and one an admin of the server holds on every kind.
 checks:
-  - operate_resource
+  - configure_resource
 
 # List the accounts the server itself holds, so they appear beside the people
 # of the identity provider.

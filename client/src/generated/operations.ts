@@ -15,12 +15,12 @@ export const operationTable = {
   "read-group-access": { id: "read-group-access", method: "GET", path: "/api/v1/modules/com.github.aux.hanzov69.pcl-access-groups/groups/{id}/access", response: "json", anonymous: false },
   "read-person": { id: "read-person", method: "GET", path: "/api/v1/modules/com.github.aux.hanzov69.pcl-access-groups/people/{subject}", response: "json", anonymous: false },
   "read-status": { id: "read-status", method: "GET", path: "/api/v1/modules/com.github.aux.hanzov69.pcl-access-groups/status", response: "json", anonymous: false },
-  "record-applied-grant": { id: "record-applied-grant", method: "POST", path: "/api/v1/modules/com.github.aux.hanzov69.pcl-access-groups/access/applied", body: "application/json", response: "none", anonymous: false },
+  "record-applied-grants": { id: "record-applied-grants", method: "POST", path: "/api/v1/modules/com.github.aux.hanzov69.pcl-access-groups/access/applied", body: "application/json", response: "json", anonymous: false },
   "remove-person": { id: "remove-person", method: "DELETE", path: "/api/v1/modules/com.github.aux.hanzov69.pcl-access-groups/people/{subject}", response: "none", anonymous: false },
   "rename-group": { id: "rename-group", method: "PATCH", path: "/api/v1/modules/com.github.aux.hanzov69.pcl-access-groups/groups/{id}", body: "application/json", response: "json", anonymous: false },
   "set-group-access": { id: "set-group-access", method: "PUT", path: "/api/v1/modules/com.github.aux.hanzov69.pcl-access-groups/groups/{id}/access", body: "application/json", response: "json", anonymous: false },
   "set-person-group": { id: "set-person-group", method: "PUT", path: "/api/v1/modules/com.github.aux.hanzov69.pcl-access-groups/people/{subject}/group", body: "application/json", response: "json", anonymous: false },
-  "sync-provider": { id: "sync-provider", method: "POST", path: "/api/v1/modules/com.github.aux.hanzov69.pcl-access-groups/sync", response: "json", anonymous: false },
+  "sync-provider": { id: "sync-provider", method: "POST", path: "/api/v1/modules/com.github.aux.hanzov69.pcl-access-groups/sync", body: "application/json", response: "json", anonymous: false },
 } as const satisfies Record<string, Operation>;
 
 /** The routes of module com.github.aux.hanzov69.pcl-access-groups, one method per operation, bound to one transport. */
@@ -77,7 +77,9 @@ export interface Operations {
    * The people
    */
   listPeople(
-    request?: Record<string, never>,
+    request?: {
+      query?: operations["list-people"]["parameters"]["query"];
+    },
     signal?: AbortSignal,
   ): Promise<operations["list-people"]["responses"][200]["content"]["application/json"]>;
 
@@ -128,14 +130,14 @@ export interface Operations {
   /**
    * POST /api/v1/modules/com.github.aux.hanzov69.pcl-access-groups/access/applied
    *
-   * Record a grant written or withdrawn
+   * Record grants written or withdrawn
    */
-  recordAppliedGrant(
+  recordAppliedGrants(
     request: {
-      body: NonNullable<operations["record-applied-grant"]["requestBody"]>["content"]["application/json"];
+      body: NonNullable<operations["record-applied-grants"]["requestBody"]>["content"]["application/json"];
     },
     signal?: AbortSignal,
-  ): Promise<void>;
+  ): Promise<operations["record-applied-grants"]["responses"][200]["content"]["application/json"]>;
 
   /**
    * DELETE /api/v1/modules/com.github.aux.hanzov69.pcl-access-groups/people/{subject}
@@ -194,7 +196,9 @@ export interface Operations {
    * Read the identity provider now
    */
   syncProvider(
-    request?: Record<string, never>,
+    request?: {
+      body?: NonNullable<operations["sync-provider"]["requestBody"]>["content"]["application/json"];
+    },
     signal?: AbortSignal,
   ): Promise<operations["sync-provider"]["responses"][200]["content"]["application/json"]>;
 }
@@ -211,7 +215,7 @@ export function bindOperations(transport: Transport): Operations {
     readGroupAccess: (request, signal) => transport.call(operationTable["read-group-access"], request, signal),
     readPerson: (request, signal) => transport.call(operationTable["read-person"], request, signal),
     readStatus: (request = {}, signal) => transport.call(operationTable["read-status"], request, signal),
-    recordAppliedGrant: (request, signal) => transport.call(operationTable["record-applied-grant"], request, signal),
+    recordAppliedGrants: (request, signal) => transport.call(operationTable["record-applied-grants"], request, signal),
     removePerson: (request, signal) => transport.call(operationTable["remove-person"], request, signal),
     renameGroup: (request, signal) => transport.call(operationTable["rename-group"], request, signal),
     setGroupAccess: (request, signal) => transport.call(operationTable["set-group-access"], request, signal),
