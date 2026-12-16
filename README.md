@@ -5,8 +5,11 @@ that lists the people who can sign in, puts them in groups, and lets an administ
 each person and each group may do: on the whole server, on each printer, on the file storage and
 on extensions.
 
-Status: pre-release, built and tested against Prusa Connect `0.1.0-beta.3`. Not yet on the
-marketplace. See [Trying it](#trying-it).
+Status: on the Prusa Connect marketplace. Install it from the Extensions page of your server.
+Built and tested against Prusa Connect `0.1.0-beta.3`. To build it yourself, see
+[Trying it](#trying-it).
+
+![Access & Groups: decide who gets to touch which printer](docs/cover.png)
 
 ![What one person may do: the whole server, the file storage, extensions and each printer](docs/access.jpg)
 
@@ -111,11 +114,11 @@ What the provider cannot do:
 
 ## Trying it
 
-Until it is on the marketplace, build it and install the build:
+To run a build of your own instead of the marketplace's release:
 
 ```bash
 make release   # release/: module.yaml, ui/, one binary per platform
-prusa-connect module add github.com/hanzov69/pcl-access-groups@0.1.1 -config <your config.yaml> -from release -approve
+prusa-connect module add github.com/hanzov69/pcl-access-groups@0.1.2 -config <your config.yaml> -from release -approve
 ```
 
 `make install` does the same into a throwaway server under `bin/try` and prints how to start it.

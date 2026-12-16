@@ -542,7 +542,7 @@
   },
   "info": {
     "title": "access-groups",
-    "version": "0.1.1",
+    "version": "0.1.2",
     "description": "The routes access-groups serves. Every path is relative to the mount the host assigns, and the host serves this document rebased under it at \u003cmount\u003e/openapi.json."
   },
   "openapi": "3.1.0",

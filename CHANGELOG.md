@@ -2,6 +2,12 @@
 
 What an operator sees change when they upgrade this module, newest release first.
 
+## 0.1.2 - 2026-12-15
+
+The first release on the marketplace's stable channel. Nothing an operator sees changes from
+0.1.1: the extension now appears on the Extensions page of a server, and installs and
+updates from there.
+
 ## 0.1.1 - 2026-12-04
 
 Upgrading asks for one new approval: the check `configure_resource` replaces `operate_resource`.
